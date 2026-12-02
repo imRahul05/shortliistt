@@ -107,6 +107,12 @@
     .btn{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8px}
     .ai-box{margin-top:12px;padding:10px 11px;border-radius:10px;background:var(--aibg);color:var(--aifg);font-size:12.3px;line-height:1.5;max-height:240px;overflow:auto;border:1px solid var(--ailine)}
     .ai-box p{margin:0 0 6px}.ai-box ul{margin:2px 0 6px;padding-left:16px}.ai-box li{margin:2px 0}.ai-box b{font-weight:600}
+    .cl-box{margin-top:10px;padding:9px 10px;border-radius:10px;background:var(--aibg);border:1px solid var(--ailine);font-size:12px;line-height:1.45;color:var(--aifg)}
+    .cl-prev{margin-top:6px;padding:6px 8px;border-radius:7px;background:var(--bg);color:var(--fg);font-size:11.5px;max-height:84px;overflow:auto;white-space:pre-wrap;border:1px solid var(--line)}
+    .cl-row{display:flex;gap:5px;margin-top:6px}
+    .cl-in{flex:1;min-width:0;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:11.5px/1.3 inherit;outline:none}
+    .cl-in:focus{border-color:#2563eb}
+    .cl-row .btn{width:auto;margin-top:0;height:28px;padding:0 10px;font-size:11.5px;flex:none}
     .spin{width:12px;height:12px;border:1.75px solid currentColor;border-right-color:transparent;border-radius:50%;display:inline-block;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:6px}
     @keyframes sp{to{transform:rotate(360deg)}}
   </style><div class="wrap" id="w"></div>`;
@@ -254,6 +260,11 @@
     }
     if (a === 'fill') runAutofill();
     if (a === 'tailor-fill') runTailorAndFill();
+    if (a === 'cl-write') runCoverLetter('');
+    if (a === 'cl-rewrite') {
+      const inp = root.querySelector('.cl-in');
+      runCoverLetter(inp?.value?.trim() || '');
+    }
     if (a === 'open-studio') send({ type: 'open-studio' });
     if (a === 'goto-signup' && form?.signupAction) runSignupFlow(form.signupAction);
     if (a === 'act') {
@@ -263,6 +274,12 @@
       renderForm();
       await send({ type: 'page-action', key: act.key, frameId: act.frameId });
       setTimeout(() => { formSig = ''; scheduleForm(1200); }, 300);
+    }
+  });
+  root.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target.classList?.contains('cl-in')) {
+      e.preventDefault();
+      runCoverLetter(e.target.value.trim());
     }
   });
 
@@ -280,10 +297,36 @@
   const ATS_HOST = /myworkdayjobs|workday|greenhouse|lever\.co|ashbyhq|icims|taleo|smartrecruiters|successfactors|jobvite|bamboohr|workable|recruitee|teamtailor|personio|jazzhr|applytojob|breezy|zohorecruit/i;
   const JOB_BOARD = /(^|\.)(linkedin\.com|indeed\.|naukri\.com|glassdoor\.|foundit\.in|monster\.|dice\.com|wellfound\.com|angel\.co|instahyre\.com|hirist\.|iimjobs\.com|cutshort\.io|internshala\.com|shine\.com|apna\.co)/i;
   const JOBISH_URL = /apply|application|career|jobs?\b|job[-_/]|position|opening|vacanc|candidate|requisition|recruit/i;
-  let form = null, formSig = '', formNote = '', formTimer = null, lastFormScan = 0;
+  let form = null, formSig = '', formNote = '', clState = null, formTimer = null, lastFormScan = 0;
   const KIND_TEXT = { signup: 'Create-account form', signin: 'Sign-in form', application: 'Application form' };
+  function renderCoverBox() {
+    const cl = form?.coverLetter;
+    if (!cl || (!cl.text && !cl.file)) return '';
+    const verb = cl.file && !cl.text ? 'Write & attach cover letter' : cl.text && cl.file ? 'Write, fill & attach cover letter' : 'Write & fill cover letter';
+    if (clState?.loading) {
+      return `<div class="cl-box"><span class="spin"></span>${esc(clState.msg || 'Writing your cover letter…')}</div>`;
+    }
+    if (clState?.body) {
+      const doneBits = [];
+      if (clState.textFilled) doneBits.push('filled text');
+      if (clState.fileAttached) doneBits.push(`attached ${clState.fileName}`);
+      return `<div class="cl-box">
+        <div><b>✓ Cover letter ready</b>${doneBits.length ? ` · ${esc(doneBits.join(' & '))}` : ''}</div>
+        <div class="cl-prev">${esc(clState.body)}</div>
+        <div class="cl-row">
+          <input type="text" class="cl-in" placeholder="Want changes? e.g. shorter, focus on React…">
+          <button class="btn ai" data-a="cl-rewrite">${ICON.spark} Rewrite</button>
+        </div>
+      </div>`;
+    }
+    return `<div class="cl-box">
+      <div>Cover letter field detected — want me to write one for this role to boost your chances?</div>
+      <button class="btn ai" data-a="cl-write" style="margin-top:7px">${ICON.spark} ${verb}</button>
+    </div>`;
+  }
   function renderForm() {
-    if (!form || lastHash || !settings.widget || dismissed.has(location.href)) return;
+    if (!form || !settings.widget || dismissed.has(location.href)) return;
+    if (lastHash && !(form.coverLetter?.text || form.coverLetter?.file)) return;
     mount();
     if (isMinimized()) {
       W.innerHTML = `<button class="pill" data-a="expand" title="Shortlist — ${esc(KIND_TEXT[form.kind] || 'Autofill')}"><span class="mark">${ICON.mark}</span>Autofill</button>`;
@@ -315,8 +358,21 @@
         <div class="sub">${esc(form.host)}</div>
         <p class="muted" style="margin-top:8px;font-size:12px">${sub}</p>
         ${mainBtns}
+        ${renderCoverBox()}
         ${formNote ? `<div class="note">${formNote}</div>` : ''}
       </div></div>`;
+  }
+  async function runCoverLetter(userPrompt = '') {
+    clState = { loading: true, msg: userPrompt ? 'Rewriting with your prompt…' : 'Writing cover letter for this role…' };
+    renderForm();
+    const r = await send({ type: 'cover-letter-fill', userPrompt });
+    if (!r || !r.ok) {
+      clState = null;
+      formNote = esc(r?.error || 'Could not generate cover letter.');
+      return renderForm();
+    }
+    clState = { loading: false, body: r.body, fileName: r.fileName, textFilled: r.textFilled, fileAttached: r.fileAttached };
+    renderForm();
   }
   async function runTailorAndFill() {
     formNote = '<span class="spin"></span>Tailoring your resume in the background…';
@@ -364,20 +420,26 @@
     renderForm();
   }
   async function runForm() {
-    if (!alive || lastHash || !settings.widget) return;
-    if (JOB_BOARD.test(location.hostname)) return; // search boxes, login and messaging on job boards aren't applications (use the side panel's Apply tab)
+    if (!alive || !settings.widget) return;
+    const onBoard = JOB_BOARD.test(location.hostname);
+    // On job boards (e.g. LinkedIn Easy Apply), only scan when a modal/form has a cover letter or file upload.
+    const hasCoverHint = /cover[\s_-]*letter/i.test(document.body?.innerText?.slice(0, 12000) || '') && !!document.querySelector('textarea, input[type=file]');
+    if (onBoard && !hasCoverHint) return;
+    if (lastHash && !hasCoverHint) return;
     const inputs = document.querySelectorAll('input:not([type=hidden]), textarea, select').length;
     const hasKey = document.querySelector('input[type=email], input[type=password], input[type=file], [data-automation-id*="email" i], [data-automation-id*="password" i]');
-    if (!hasKey && inputs < 3) { if (form) { form = null; hide(); } return; }
-    const jobContext = ATS_HOST.test(location.hostname) || JOBISH_URL.test(location.pathname + location.search);
+    if (!hasKey && !hasCoverHint && inputs < 3) { if (form) { form = null; hide(); } return; }
+    const jobContext = ATS_HOST.test(location.hostname) || JOBISH_URL.test(location.pathname + location.search) || hasCoverHint;
     if (!jobContext && !document.querySelector('input[type=file]')) return; // ordinary sites: never scan
     if (Date.now() - lastFormScan < 2500) return scheduleForm(2600);
     lastFormScan = Date.now();
     const r = await send({ type: 'form-scan' });
-    if (!r || r.kind === 'none' || lastHash) { if (form && !lastHash) { form = null; hide(); } return; }
-    // Only show on job-related pages (avoid every login page on the web), or when a resume upload is present.
-    if (!jobContext && !(r.kind === 'application' && r.files)) return;
-    const sig = r.kind + '|' + r.actions.map(x => x.label).join(',') + '|' + r.empty + '|' + (r.fields || []).map(f => f.label).join(',') + '|' + (r.signupAction?.label || '');
+    const hasCL = !!(r?.coverLetter?.text || r?.coverLetter?.file);
+    if (!r || r.kind === 'none' || (lastHash && !hasCL)) { if (form && !lastHash) { form = null; hide(); } return; }
+    // On job boards, only surface the form card when a cover letter field is actually present.
+    if (onBoard && !hasCL) return;
+    if (!jobContext && !(r.kind === 'application' && (r.files || hasCL))) return;
+    const sig = r.kind + '|' + r.actions.map(x => x.label).join(',') + '|' + r.empty + '|' + (r.fields || []).map(f => f.label).join(',') + '|' + (r.signupAction?.label || '') + '|' + (hasCL ? 'cl' : '');
     if (sig === formSig) return;
     formSig = sig; form = r;
     renderForm();

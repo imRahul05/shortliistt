@@ -1,8 +1,10 @@
 // Service worker: scores jobs detected by the content script, sets the toolbar badge, opens the side panel.
 import { analyzeJob, matchJob, effectiveProfile, isOwnContent } from './lib/matcher.js';
 import { parseResumeModel, modelToText, modelSections, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, missingFromResume, addEntry } from './lib/resume-model.js';
-import { modelToDocx } from './lib/docx.js';
-import { scanForm, autofillPage, clickAction, scrollToField, generatePassword } from './lib/autofill.js';
+import { modelToDocx, letterToDocx } from './lib/docx.js';
+import { templateLetter, defaultLetterMeta, relevantEntries } from './lib/letter.js';
+import { aiAvailability, aiCoverLetter } from './lib/ai.js';
+import { scanForm, autofillPage, clickAction, scrollToField, fillCoverLetter, generatePassword } from './lib/autofill.js';
 import { upsertApp, getApps, appKey, dueFollowUps, daysAgo } from './lib/tracker.js';
 
 const setup = () => {
@@ -221,9 +223,56 @@ async function scanTab(tabId) {
   const actions = frames.flatMap(f => (f.actions || []).map(a => ({ ...a, frameId: f.frameId })));
   const signupAction = actions.find(a => a.isSignup) || null;
   const fields = frames.flatMap(f => (f.fields || []).map(fld => ({ ...fld, frameId: f.frameId })));
+  const coverLetter = {
+    text: frames.some(f => f.coverLetter?.text),
+    file: frames.some(f => f.coverLetter?.file),
+  };
   const acc = accounts[best.host];
   const canQuickTailor = !resMeta.tailored && !!resume?.text && !!(targetJob?.url && targetJob?.description);
-  return { ...best, actions, signupAction, fields, tailoredResume: resMeta.tailored, resumeName: resMeta.name, canQuickTailor, tailorJobTitle: targetJob?.title || '', terms: frames.some(f => f.terms), account: acc ? { email: acc.email, at: acc.at } : null };
+  return { ...best, actions, signupAction, coverLetter, fields, tailoredResume: resMeta.tailored, resumeName: resMeta.name, canQuickTailor, tailorJobTitle: targetJob?.title || '', terms: frames.some(f => f.terms), account: acc ? { email: acc.email, at: acc.at } : null };
+}
+
+async function coverLetterForTab(tabId, { userPrompt = '' } = {}) {
+  const { baseProfile, profileData, resume, tailored, currentJob, settings } = await mergedAutofillProfile();
+  if (!resume?.text) throw new Error('Upload your resume in Shortlist → Profile first.');
+  const targetJob = await resolveTargetJob(tabId, currentJob);
+  const jobA = targetJob?.description ? analyzeJob(targetJob) : { title: targetJob?.title || '', company: targetJob?.company || '', text: '', lines: [], skills: new Map(), years: {}, keywords: [] };
+  const effProf = effectiveProfile(resume, baseProfile, profileData);
+  const model = (targetJob?.url && tailored[targetJob.url])
+    ? tailored[targetJob.url]
+    : parseResumeModel(resume.rich || resume.text, { serif: resume.serif, pages: resume.pages, pageSize: resume.pageSize?.name });
+  const m = matchJob(jobA, { text: modelToText(model), sections: modelSections(model), profile: effProf });
+  const highlights = relevantEntries(model, jobA).slice(0, 3);
+
+  let body = '', usedAI = false;
+  if (settings?.useAI !== false) {
+    try {
+      const avail = await aiAvailability();
+      if (avail === 'available') {
+        body = (await aiCoverLetter({ jobA, resumeText: modelToText(model), profile: baseProfile, match: m, highlights, userPrompt })).trim();
+        usedAI = !!body;
+      }
+    } catch { /* fall back to template below */ }
+  }
+  if (!body) body = templateLetter({ model, jobA, match: m, profile: baseProfile });
+
+  const meta = { ...defaultLetterMeta(jobA), body };
+  if (targetJob?.url) {
+    const { letters = {} } = await chrome.storage.local.get('letters');
+    letters[targetJob.url] = meta;
+    await chrome.storage.local.set({ letters });
+  }
+
+  const fileName = `${formatResumeFilename(model, targetJob, settings?.resumeNameFmt || 'name_role', { letter: true })}.docx`;
+  const dataURL = await blobToDataURL(letterToDocx(model, meta), DOCX_MIME);
+  const res = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    func: fillCoverLetter,
+    args: [body, { dataURL, name: fileName }],
+  }).catch(() => []);
+  const textFilled = res.reduce((a, r) => a + (r.result?.textFilled || 0), 0);
+  const fileAttached = res.reduce((a, r) => a + (r.result?.fileAttached || 0), 0);
+  return { ok: true, body, fileName, textFilled, fileAttached, usedAI };
 }
 
 async function autofillTab(tabId, opts = {}) {
@@ -264,6 +313,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg?.type === 'form-changed' && tabId != null) { chrome.runtime.sendMessage({ type: 'form-changed', tabId }).catch(() => {}); return; }
   if (msg?.type === 'autofill' && formTab != null) { autofillTab(formTab, { selectedIds: msg.selectedIds, overwrite: msg.overwrite }).then(reply, e => reply({ error: e.message })); return true; }
   if (msg?.type === 'quick-tailor' && formTab != null) { quickTailorForTab(formTab).then(reply, e => reply({ ok: false, error: e.message })); return true; }
+  if (msg?.type === 'cover-letter-fill' && formTab != null) { coverLetterForTab(formTab, { userPrompt: msg.userPrompt || '' }).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'open-studio') { chrome.tabs.create({ url: chrome.runtime.getURL('studio/studio.html') }).then(() => reply({ ok: true }), e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'page-action' && formTab != null) {
     chrome.scripting.executeScript({ target: { tabId: formTab, frameIds: [msg.frameId ?? 0] }, func: clickAction, args: [msg.key] })
