@@ -36,7 +36,7 @@
       <div class="empty-icon" data-icon="search"></div>
       <div class="empty-title">No job posting on this page</div>
       <p id="noJobMsg">Open a job on LinkedIn, Indeed, Greenhouse, Lever, Workday, Naukri or any careers page. You can also select the description text and press Re-scan.</p>
-      <div class="row center"><button class="btn small" id="scanBtn2" data-icon-l="refresh">Re-scan</button><button class="btn small ghost" id="pasteBtn">Paste a job instead</button></div>
+      <div class="row center"><button class="btn small" id="scanBtn2" data-icon-l="refresh">Re-scan</button><button class="btn small primary" id="forceFormBtn" data-icon-l="bolt">Scan form</button><button class="btn small ghost" id="pasteBtn">Paste job</button></div>
     </div>
 
     <div id="jobHead" class="job-head" hidden>
@@ -123,7 +123,7 @@
   <!-- ============ APPLY ============ -->
   <section id="tab-apply" hidden>
     <div class="card" id="formCard">
-      <h3>This page <span class="count" id="formHost"></span></h3>
+      <h3>This page <span class="count" id="formHost"></span> <button class="btn ghost small" id="rescanFormBtn" data-icon-l="refresh" style="margin-left:auto" title="Force-scan form fields on this page">Scan page</button></h3>
       <div class="jr-head" id="jrHead" hidden>
         <div class="jr-meta"><b id="jrState">Ready</b><span class="jr-sep">|</span><span id="jrPct">0%</span></div>
         <label class="af-chk muted" title="Automatically fill the next step when a multi-step application advances"><input type="checkbox" id="afAutoNext" checked> Auto-fill next</label>

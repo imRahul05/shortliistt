@@ -11,9 +11,23 @@ import { upsertApp, getApps, appKey, dueFollowUps, daysAgo } from './lib/tracker
 const setup = () => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
   chrome.alarms.create('followups', { delayInMinutes: 1, periodInMinutes: 360 }); // check every 6 hours
+  try {
+    chrome.contextMenus?.removeAll(() => {
+      chrome.contextMenus?.create({
+        id: 'shortlist-scan-form',
+        title: 'Shortlist: Scan & autofill this page',
+        contexts: ['page', 'editable'],
+      }, () => { void chrome.runtime.lastError; });
+    });
+  } catch {}
 };
 chrome.runtime.onInstalled.addListener(setup);
 chrome.runtime.onStartup.addListener(setup);
+chrome.contextMenus?.onClicked.addListener((info, tab) => {
+  if (info.menuItemId === 'shortlist-scan-form' && tab?.id != null) {
+    chrome.tabs.sendMessage(tab.id, { type: 'force-scan-form' }, { frameId: 0 }).catch(() => {});
+  }
+});
 
 /* ---------------- Side panel lifecycle tracking (per window) ---------------- */
 const panelPorts = new Map(); // windowId -> Set<Port>
@@ -383,6 +397,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const tabId = sender.tab?.id;
   const formTab = msg?.tabId ?? tabId;
   if (msg?.type === 'form-scan' && formTab != null) { scanTab(formTab).then(reply, e => reply({ kind: 'none', error: e.message })); return true; }
+  if (msg?.type === 'force-scan-form' && formTab != null) {
+    chrome.tabs.sendMessage(formTab, { type: 'force-scan-form' }, { frameId: 0 }).then(() => reply({ ok: true }), () => reply({ ok: false }));
+    return true;
+  }
   if (msg?.type === 'form-changed' && tabId != null) { chrome.runtime.sendMessage({ type: 'form-changed', tabId }).catch(() => {}); return; }
   if (msg?.type === 'learn-profile-field' && msg.field && typeof msg.value === 'string') {
     (async () => {

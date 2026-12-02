@@ -513,41 +513,80 @@
     renderForm();
   }
   const NON_JOB_HOST = /(^|\.)(chatgpt\.com|openai\.com|claude\.ai|gemini\.google\.com|perplexity\.ai|poe\.com|mail\.google\.com|docs\.google\.com|drive\.google\.com|sheets\.google\.com|calendar\.google\.com|meet\.google\.com|outlook\.|github\.com|gitlab\.com|stackoverflow\.com|slack\.com|discord\.com|notion\.so|figma\.com|linear\.app|youtube\.com|twitter\.com|x\.com|reddit\.com|instagram\.com|facebook\.com|whatsapp\.com|telegram\.org|amazon\.|flipkart\.|netflix\.com|spotify\.com|vercel\.com|netlify\.com)$/i;
-  async function runForm() {
-    if (!alive || !settings.widget) return;
-    if (NON_JOB_HOST.test(location.hostname)) { if (form) { form = null; hide(); } return; }
+  const FORM_PLATFORM_HOST = /(^|\.)(forms\.gle|typeform\.com|tally\.so|airtable\.com|notion\.site|forms\.office\.com|jotform\.com)$/i;
+  const isMultiPurposeForm = () =>
+    (location.hostname === 'docs.google.com' && /^\/forms\//.test(location.pathname))
+    || FORM_PLATFORM_HOST.test(location.hostname);
+  // Strict hiring-form intent check for multi-purpose form platforms (Google Forms, Typeform, Tally, Notion, etc.):
+  // requires >= 4 distinct hiring signals across the form heading + actual question/field labels so feedback surveys,
+  // RSVPs, contact forms, and portfolios NEVER auto-trigger.
+  function hiringSignalCount() {
+    const inputs = document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select');
+    if (inputs.length < 2) return 0;
+    const headingText = [
+      document.title,
+      ...[...document.querySelectorAll('h1, h2, [role="heading"], .freebirdFormviewerViewHeaderTitle, .F9yp7e')].slice(0, 8).map(el => el.innerText || el.textContent || ''),
+    ].join(' ').slice(0, 1200);
+    const labelText = [
+      ...[...document.querySelectorAll('label, legend, [role="listitem"] [role="heading"], .Qr7Oae, .freebirdFormviewerComponentsQuestionBaseTitle')].slice(0, 50).map(el => el.innerText || el.textContent || ''),
+      ...[...inputs].slice(0, 40).map(el => [el.name, el.placeholder, el.getAttribute('aria-label')].filter(Boolean).join(' ')),
+    ].join(' ').slice(0, 4000);
+    let signals = 0;
+    if (/\b(job application|apply for|hiring|careers?|internship|open (role|position)|software engineer|developer|product manager|designer|analyst|candidate application|join our team)\b/i.test(headingText)) signals++;
+    if (/\b(resume|cv|curriculum vitae|upload.*cv|attach.*resume|resume link)\b/i.test(labelText)) signals++;
+    if (/\b(linkedin|github|portfolio|behance|dribbble)\b/i.test(labelText)) signals++;
+    if (/\b(ctc|salary|compensation|expected pay|stipend)\b/i.test(labelText)) signals++;
+    if (/\b(notice period|joining date|earliest start|when can you start|serving notice|availability)\b/i.test(labelText)) signals++;
+    if (/\b(years of experience|relevant experience|total experience|current (company|employer|role|designation)|work experience)\b/i.test(labelText)) signals++;
+    if (/\b(full name|your name|first name|candidate name)\b/i.test(labelText) && /\b(e-?mail|phone|mobile|contact number)\b/i.test(labelText)) signals++;
+    return signals;
+  }
+  async function runForm(force = false) {
+    if (!alive) return;
+    if (!force && !settings.widget) return;
+    const multiForm = isMultiPurposeForm();
+    if (!force && NON_JOB_HOST.test(location.hostname) && !multiForm) { if (form) { form = null; hide(); } return; }
+    if (!force && multiForm && hiringSignalCount() < 4) { if (form) { form = null; formSig = ''; hide(); } return; }
     const onBoard = JOB_BOARD.test(location.hostname);
     // Check actual form controls (never document.body.innerText!) for cover-letter or resume upload signals.
     const ctrlText = el => [el.name, el.id, el.placeholder, el.getAttribute('aria-label'), el.closest('label, .field, .form-group, [class*="field"], [class*="upload"], [class*="modal"], [role="dialog"]')?.textContent?.slice(0, 160)].filter(Boolean).join(' ');
     const hasCoverCtrl = [...document.querySelectorAll('textarea, input[type=file]')].some(el => /cover[\s_-]*letter|letter of (interest|motivation)/i.test(ctrlText(el)));
     const hasResumeUpload = [...document.querySelectorAll('input[type=file]')].some(el => /resume|cv|curriculum/i.test(ctrlText(el)));
     // On job boards (LinkedIn, Indeed, Naukri…), only surface the form card when an actual application modal (resume upload or cover letter) is open.
-    if (onBoard && !hasCoverCtrl && !hasResumeUpload) {
+    if (!force && onBoard && !hasCoverCtrl && !hasResumeUpload) {
       if (form) { form = null; formSig = ''; rerenderCurrent(); }
       return;
     }
     const inputs = document.querySelectorAll('input:not([type=hidden]), textarea, select').length;
     const hasKey = document.querySelector('input[type=email], input[type=password], [data-automation-id*="email" i], [data-automation-id*="password" i]');
-    if (!hasKey && !hasCoverCtrl && !hasResumeUpload && inputs < 3) {
+    if (!force && !hasKey && !hasCoverCtrl && !hasResumeUpload && inputs < 3) {
       if (form) { form = null; formSig = ''; if (state && lastJob) render(state, lastJob); else hide(); }
       return;
     }
-    const jobContext = !!lastHash || ATS_HOST.test(location.hostname) || JOBISH_URL.test(location.pathname + location.search) || hasCoverCtrl || hasResumeUpload;
+    const jobContext = force || !!lastHash || multiForm || ATS_HOST.test(location.hostname) || JOBISH_URL.test(location.pathname + location.search) || hasCoverCtrl || hasResumeUpload;
     if (!jobContext) return; // ordinary websites (even those with a generic file-attach button): never trigger
-    if (Date.now() - lastFormScan < 1800) return scheduleForm(1900);
+    if (!force && Date.now() - lastFormScan < 1800) return scheduleForm(1900);
     lastFormScan = Date.now();
+    if (force) { dismissed.delete(location.href); userMin = false; expandedWhileOpen = true; preferScore = false; }
     const r = await send({ type: 'form-scan' });
     const hasCL = !!(r?.coverLetter?.text || r?.coverLetter?.file);
-    if (!r || r.kind === 'none') {
+    if (!r || (r.kind === 'none' && !(force && r.fields?.length))) {
+      if (force) {
+        confirmNote = `<span class="muted">No fillable form fields found on this page.</span>`;
+        renderConfirm();
+        setTimeout(() => { if (confirmNote.includes('No fillable form')) { confirmNote = ''; renderConfirm(); } }, 4000);
+        return;
+      }
       if (form) { form = null; formSig = ''; if (state && lastJob) render(state, lastJob); else hide(); }
       return;
     }
-    if (onBoard && !hasCL && !r.files) return;
+    if (force && r.kind === 'none' && r.fields?.length) r.kind = 'application';
+    if (!force && onBoard && !hasCL && !r.files) return;
     const sig = r.kind + '|' + r.actions.map(x => x.label).join(',') + '|' + r.empty + '|' + (r.fields || []).map(f => f.label + ':' + f.status).join(',') + '|' + (r.signupAction?.label || '') + '|' + (hasCL ? 'cl' : '');
-    if (sig === formSig) return;
+    if (!force && sig === formSig) return;
     const isNewStep = !form || form.stepName !== r.stepName || (form.fields || []).map(f => f.label).join(',') !== (r.fields || []).map(f => f.label).join(',');
     formSig = sig; form = r; aiHtml = '';
-    if (isNewStep) { formFilledFields = null; formNote = ''; preferScore = false; dismissTailorSwap = false; }
+    if (isNewStep || force) { formFilledFields = null; formNote = ''; preferScore = false; dismissTailorSwap = false; }
     rerenderCurrent();
     // Notify an open side panel so its Apply checklist auto-updates on multi-step SPA forms.
     send({ type: 'form-changed' });
@@ -572,7 +611,7 @@
       } catch {}
     }
   }
-  const scheduleForm = ms => { clearTimeout(formTimer); formTimer = setTimeout(runForm, ms); };
+  const scheduleForm = ms => { clearTimeout(formTimer); formTimer = setTimeout(() => runForm(false), ms); };
 
   /* ---------- Auto-learn reusable structured profile fields when the user types them manually ---------- */
   const LEARN_RULES = [
@@ -696,12 +735,13 @@
   setInterval(() => { if (alive && location.href !== lastUrl) { formSig = ''; formNote = ''; schedule(500); } }, 700);
   new MutationObserver(() => {
     if (Date.now() < settleUntil) schedule(900);
-    if (!NON_JOB_HOST.test(location.hostname)) scheduleForm(900);
+    if (!NON_JOB_HOST.test(location.hostname) || isMultiPurposeForm()) scheduleForm(900);
     setTimeout(checkConfirmation, 600);
   }).observe(document.documentElement, { childList: true, subtree: true });
-  // A job detected inside an iframe of this page, or side panel open/close notifications.
+  // A job detected inside an iframe of this page, manual force-scan, or side panel open/close notifications.
   chrome.runtime.onMessage.addListener(msg => {
     if (!alive) return;
+    if (msg?.type === 'force-scan-form') { runForm(true); return; }
     if (msg?.type === 'panel-state') {
       const next = !!msg.open;
       if (next !== panelOpen) {

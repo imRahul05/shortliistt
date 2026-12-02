@@ -314,6 +314,15 @@ $('#jeApply').addEventListener('click', async () => {
 });
 $('#scanBtn').addEventListener('click', () => scan(true));
 $('#scanBtn2').addEventListener('click', () => scan(true));
+async function forceScanPageForm() {
+  const t = await activeTab();
+  if (!t || !/^https?:/.test(t.url || '')) return toast('Open a webpage first');
+  chrome.runtime.sendMessage({ type: 'force-scan-form', tabId: t.id }).catch(() => {});
+  await refreshForm();
+  toast(formScan?.fields?.length ? `Found ${formScan.fields.length} field${formScan.fields.length === 1 ? '' : 's'} on this page` : 'Scanned this page');
+}
+$('#forceFormBtn')?.addEventListener('click', () => { showTab('apply'); forceScanPageForm(); });
+$('#rescanFormBtn')?.addEventListener('click', () => forceScanPageForm());
 
 let insightsRunning = false;
 async function runInsights(customPrompt = '') {
