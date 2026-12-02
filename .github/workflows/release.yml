@@ -62,14 +62,97 @@ jobs:
           cp shortlist-extension.zip "shortlist-extension-v${VERSION}.zip"
           ls -la
 
+      - name: Stamp CHANGELOG.md & prepare release notes
+        id: notes
+        run: |
+          VERSION=${{ steps.v.outputs.version }}
+          HAS_UNRELEASED="false"
+          if [ -f CHANGELOG.md ] && [ -f .github/scripts/update-changelog.mjs ]; then
+            if ! grep -q "_No unreleased changes yet._" CHANGELOG.md; then
+              HAS_UNRELEASED="true"
+            fi
+            node .github/scripts/update-changelog.mjs \
+              --mode release \
+              --version "$VERSION" \
+              --changelog CHANGELOG.md \
+              --repo "${{ github.repository }}" \
+              --notes-out /tmp/release-notes.md
+          fi
+          echo "has_unreleased=${HAS_UNRELEASED}" >> "$GITHUB_OUTPUT"
+
+      - name: Commit stamped CHANGELOG.md
+        run: |
+          if [ ! -f CHANGELOG.md ] || git diff --quiet CHANGELOG.md; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main --depth=5
+          git checkout -B main origin/main
+          node .github/scripts/update-changelog.mjs \
+            --mode release \
+            --version "${{ steps.v.outputs.version }}" \
+            --changelog CHANGELOG.md \
+            --repo "${{ github.repository }}" \
+            --notes-out /tmp/release-notes.md
+          if git diff --quiet CHANGELOG.md; then
+            exit 0
+          fi
+          git add CHANGELOG.md
+          git commit -m "docs(changelog): release v${{ steps.v.outputs.version }} [skip ci]"
+          git push origin HEAD:main || true
+
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=${{ steps.v.outputs.version }}
-          gh release create "v${VERSION}" \
-            dist/shortlist-extension.zip "dist/shortlist-extension-v${VERSION}.zip" \
-            --target "$GITHUB_SHA" \
-            --title "Shortlist v${VERSION}" \
-            --generate-notes \
-            --latest
+          EXTRA_ARGS=()
+
+          # Automatically create a Release Announcement in GitHub Discussions if enabled
+          HAS_DISCUSSIONS=$(gh api "repos/${{ github.repository }}" --jq '.has_discussions' 2>/dev/null || echo "false")
+          if [ "$HAS_DISCUSSIONS" = "true" ]; then
+            EXTRA_ARGS+=(--discussion-category "Announcements")
+          fi
+
+          if [ "${{ steps.notes.outputs.has_unreleased }}" = "true" ] && [ -f /tmp/release-notes.md ]; then
+            gh release create "v${VERSION}" \
+              dist/shortlist-extension.zip "dist/shortlist-extension-v${VERSION}.zip" \
+              --target "$GITHUB_SHA" \
+              --title "Shortlist v${VERSION}" \
+              --notes-file /tmp/release-notes.md \
+              --latest \
+              "${EXTRA_ARGS[@]}"
+          else
+            gh release create "v${VERSION}" \
+              dist/shortlist-extension.zip "dist/shortlist-extension-v${VERSION}.zip" \
+              --target "$GITHUB_SHA" \
+              --title "Shortlist v${VERSION}" \
+              --generate-notes \
+              --latest \
+              "${EXTRA_ARGS[@]}"
+          fi
+
+      - name: Sync GitHub Wiki (if initialized)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          WIKI_URL="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.wiki.git"
+          if ! git clone "$WIKI_URL" /tmp/wiki 2>/dev/null; then
+            echo "::notice::GitHub Wiki is not initialized yet; skipping wiki sync."
+            exit 0
+          fi
+          node .github/scripts/update-changelog.mjs \
+            --mode wiki \
+            --wiki-dir /tmp/wiki \
+            --changelog CHANGELOG.md \
+            --repo "${{ github.repository }}"
+          cd /tmp/wiki
+          if git diff --quiet && [ -z "$(git status --porcelain)" ]; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Home.md Changelog.md
+          git commit -m "Sync changelog for release v${{ steps.v.outputs.version }}"
+          git push origin HEAD

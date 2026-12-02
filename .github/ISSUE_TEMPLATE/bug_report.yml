@@ -1,0 +1,60 @@
+name: Bug Report
+description: Report a bug in the Shortlist extension, Resume Studio, or landing page
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve Shortlist! Please fill out the details below so we can reproduce and fix the issue quickly.
+        If this is a **security vulnerability**, please do not open a public issue — use [Private Vulnerability Reporting](https://github.com/imRahul05/shortliistt/security/advisories/new) instead.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      options:
+        - Floating Score Card / Widget
+        - Job Extraction (title, company, description)
+        - ATS Match Scoring / Suggestions
+        - Autofill & Screening Q&A
+        - Resume Studio / PDF or DOCX Export
+        - Cover Letter
+        - Side Panel / Profile / Importers / Tracker
+        - On-Device AI (Gemini Nano)
+        - Website (shortliistt.vercel.app)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Shortlist & Chrome Version
+      placeholder: "e.g., Shortlist v1.0.15, Chrome 138 on macOS 15"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open job page ...
+        2. Click ...
+        3. See error ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console Errors / Screenshots (optional)
+      description: Paste any relevant DevTools console output (please remove any personal resume details or credentials).
