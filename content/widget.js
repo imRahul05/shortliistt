@@ -57,7 +57,8 @@
     @keyframes in{from{opacity:0;transform:translateY(8px) scale(.98)}}
     .card{width:292px;background:var(--bg);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);overflow:hidden;animation:pop .22s cubic-bezier(.22,1,.36,1)}
     @keyframes pop{from{opacity:0;transform:scale(.95) translateY(4px)}to{opacity:1;transform:none}}
-    .head{display:flex;align-items:center;gap:8px;padding:10px 10px 0 14px}
+    .head{display:flex;align-items:center;gap:8px;padding:10px 10px 0 14px;cursor:grab;user-select:none;touch-action:none}
+    .head:active,.pill:active{cursor:grabbing}
     .mark{width:18px;height:18px;border-radius:5px;background:var(--fg);display:grid;place-items:center}
     .mark svg{width:11px;height:11px;stroke:var(--bg)}
     .brand{font-weight:600;font-size:12.5px;letter-spacing:-.01em;flex:1}
@@ -123,7 +124,24 @@
   const ago = t => { const d = Math.max(0, Math.floor((Date.now() - t) / 864e5)); return d === 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`; };
   const tone = s => (s >= 75 ? ['var(--good)', 'var(--goodbg)'] : s >= 55 ? ['var(--warn)', 'var(--warnbg)'] : ['var(--bad)', 'var(--badbg)']);
 
+  let dragging = false, didDrag = false;
+  function clampXY(x, y) {
+    const r = host.getBoundingClientRect();
+    const w = r.width || 292, h = r.height || 60;
+    return {
+      x: Math.max(8, Math.min(window.innerWidth - w - 8, x)),
+      y: Math.max(8, Math.min(window.innerHeight - h - 8, y)),
+    };
+  }
   function place() {
+    if (settings.widgetXY && typeof settings.widgetXY.x === 'number' && typeof settings.widgetXY.y === 'number') {
+      const { x, y } = clampXY(settings.widgetXY.x, settings.widgetXY.y);
+      host.style.top = y + 'px';
+      host.style.left = x + 'px';
+      host.style.bottom = 'auto';
+      host.style.right = 'auto';
+      return;
+    }
     const p = settings.widgetPos || 'br';
     host.style.top = p[0] === 't' ? '16px' : 'auto';
     host.style.bottom = p[0] === 'b' ? '16px' : 'auto';
@@ -132,6 +150,43 @@
   }
   function mount() { if (!host.isConnected) document.documentElement.appendChild(host); place(); }
   function hide() { host.remove(); state = null; }
+
+  // Drag the card (by its header) or minimized pill anywhere on screen and persist position.
+  root.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || e.target.closest('.ib')) return;
+    const handle = e.target.closest('.head, .pill');
+    if (!handle) return;
+    const startX = e.clientX, startY = e.clientY;
+    const rect = host.getBoundingClientRect();
+    const origX = rect.left, origY = rect.top;
+    let moved = false;
+    const onMove = ev => {
+      const dx = ev.clientX - startX, dy = ev.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) < 5) return;
+      moved = true; dragging = true; didDrag = true;
+      const { x, y } = clampXY(origX + dx, origY + dy);
+      host.style.left = x + 'px';
+      host.style.top = y + 'px';
+      host.style.right = 'auto';
+      host.style.bottom = 'auto';
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (moved) {
+        const r = host.getBoundingClientRect();
+        const xy = clampXY(r.left, r.top);
+        settings = { ...settings, widgetXY: xy };
+        chrome.storage.local.get('settings', ({ settings: s }) => {
+          chrome.storage.local.set({ settings: { ...(s || {}), widgetXY: xy } });
+        });
+        setTimeout(() => { dragging = false; didDrag = false; }, 60);
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  });
+  window.addEventListener('resize', () => { if (host.isConnected && settings.widgetXY) place(); });
 
   function rerenderCurrent() {
     if (state && lastJob) render(state, lastJob);
@@ -178,6 +233,7 @@
   }
 
   root.addEventListener('click', async e => {
+    if (didDrag) return;
     const el = e.target.closest('[data-a]');
     const a = el?.dataset.a;
     if (!a) return;
@@ -321,10 +377,12 @@
     if (!r || r.kind === 'none' || lastHash) { if (form && !lastHash) { form = null; hide(); } return; }
     // Only show on job-related pages (avoid every login page on the web), or when a resume upload is present.
     if (!jobContext && !(r.kind === 'application' && r.files)) return;
-    const sig = r.kind + '|' + r.actions.map(x => x.label).join(',') + '|' + r.empty + '|' + (r.signupAction?.label || '');
+    const sig = r.kind + '|' + r.actions.map(x => x.label).join(',') + '|' + r.empty + '|' + (r.fields || []).map(f => f.label).join(',') + '|' + (r.signupAction?.label || '');
     if (sig === formSig) return;
     formSig = sig; form = r;
     renderForm();
+    // Notify an open side panel so its Apply checklist auto-updates on multi-step SPA forms.
+    send({ type: 'form-changed' });
     // Complete pending "Sign up & fill" flow after a full-page redirect to the sign-up page.
     if (r.kind === 'signup') {
       try {

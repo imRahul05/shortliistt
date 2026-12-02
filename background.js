@@ -114,7 +114,16 @@ async function mergedAutofillProfile() {
   const { profile: base = {}, resume, accounts = {}, profileData = {}, photo, tailored = {}, currentJob = null, settings = {} } = await chrome.storage.local.get(['profile', 'resume', 'accounts', 'profileData', 'photo', 'tailored', 'currentJob', 'settings']);
   const edu = [...(profileData.education || [])].sort((a, b) => String(b.end || '9999').localeCompare(String(a.end || '9999')))[0] || {};
   const cur = (profileData.work || []).find(w => !w.end) || {};
-  const profile = { currentCompany: cur.company, targetTitle: cur.title, ...Object.fromEntries(Object.entries(base).filter(([, v]) => v)), school: edu.school || '', degree: edu.degree || '', field: edu.field || '', gradYear: (String(edu.end || '').match(/\d{4}/) || [''])[0] };
+  const detYears = base.yearsExperience || profileData.years || resume?.detected?.years || '';
+  const jobSource = currentJob?.source && !/^(page|your selection|pasted|structured data)/i.test(currentJob.source) ? currentJob.source : '';
+  const profile = {
+    currentCompany: cur.company,
+    targetTitle: cur.title,
+    yearsExperience: detYears ? String(Math.round(Number(detYears) * 10) / 10) : '',
+    jobSource,
+    ...Object.fromEntries(Object.entries(base).filter(([, v]) => v)),
+    school: edu.school || '', degree: edu.degree || '', field: edu.field || '', gradYear: (String(edu.end || '').match(/\d{4}/) || [''])[0],
+  };
   return { profile, baseProfile: base, profileData, resume, accounts, photo, tailored, currentJob, settings };
 }
 async function resolveTargetJob(tabId, currentJob) {
@@ -252,6 +261,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const tabId = sender.tab?.id;
   const formTab = msg?.tabId ?? tabId;
   if (msg?.type === 'form-scan' && formTab != null) { scanTab(formTab).then(reply, e => reply({ kind: 'none', error: e.message })); return true; }
+  if (msg?.type === 'form-changed' && tabId != null) { chrome.runtime.sendMessage({ type: 'form-changed', tabId }).catch(() => {}); return; }
   if (msg?.type === 'autofill' && formTab != null) { autofillTab(formTab, { selectedIds: msg.selectedIds, overwrite: msg.overwrite }).then(reply, e => reply({ error: e.message })); return true; }
   if (msg?.type === 'quick-tailor' && formTab != null) { quickTailorForTab(formTab).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'open-studio') { chrome.tabs.create({ url: chrome.runtime.getURL('studio/studio.html') }).then(() => reply({ ok: true }), e => reply({ ok: false, error: e.message })); return true; }

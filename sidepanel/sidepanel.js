@@ -381,26 +381,31 @@ function renderFieldChecklist() {
   const bar = $('#afBar');
   if (!fields.length) { wrap.hidden = true; bar.hidden = true; return; }
   wrap.hidden = false;
-  const checkedCount = fields.filter(fld => afSelected.get(fld.id) ?? fld.checked).length;
-  const filledCount = fields.filter(fld => (afStatus.get(fld.id) || fld.status) === 'filled').length;
-  $('#afCount').textContent = `${checkedCount}/${fields.length} selected`;
-  $('#afAll').checked = checkedCount === fields.length;
-  $('#afAll').indeterminate = checkedCount > 0 && checkedCount < fields.length;
-  bar.hidden = !filledCount;
-  $('#afBarFill').style.width = `${Math.round((filledCount / fields.length) * 100)}%`;
+  const fillableFields = fields.filter(fld => fld.status !== 'missing');
+  const checkedCount = fillableFields.filter(fld => afSelected.get(fld.id) ?? fld.checked).length;
+  const filledCount = fillableFields.filter(fld => (afStatus.get(fld.id) || fld.status) === 'filled').length;
+  $('#afCount').textContent = fillableFields.length
+    ? `${checkedCount}/${fillableFields.length} ready${fields.length > fillableFields.length ? ` · ${fields.length - fillableFields.length} manual` : ''}`
+    : `${fields.length} field${fields.length === 1 ? '' : 's'} detected`;
+  $('#afAll').checked = fillableFields.length > 0 && checkedCount === fillableFields.length;
+  $('#afAll').indeterminate = checkedCount > 0 && checkedCount < fillableFields.length;
+  bar.hidden = !filledCount || !fillableFields.length;
+  $('#afBarFill').style.width = fillableFields.length ? `${Math.round((filledCount / fillableFields.length) * 100)}%` : '0%';
 
   $('#afFields').innerHTML = fields.map(fld => {
-    const on = afSelected.get(fld.id) ?? fld.checked;
+    const isMissing = fld.status === 'missing';
+    const on = !isMissing && (afSelected.get(fld.id) ?? fld.checked);
     const st = afStatus.get(fld.id) || fld.status || 'ready';
-    const badge = st === 'filled' ? '✓ Filled' : st === 'review' ? '⚠ Review' : 'Ready';
+    const badge = st === 'filled' ? '✓ Filled' : st === 'review' ? '⚠ Review' : st === 'missing' ? 'Manual' : 'Ready';
     const typeTag = CTRL_LABEL[fld.controlType] || '';
+    const sub = fld.proposedValue || fld.currentValue || (isMissing ? 'Fill on page or add in Profile' : '');
     return `<div class="af-row" data-fid="${esc(fld.id)}" data-frame="${fld.frameId ?? 0}">
-      <input type="checkbox" class="af-box" ${on ? 'checked' : ''} aria-label="Fill ${esc(fld.label)}">
+      <input type="checkbox" class="af-box" ${on ? 'checked' : ''} ${isMissing ? 'disabled' : ''} aria-label="Fill ${esc(fld.label)}">
       <div class="af-info" title="Click to highlight this field on the page">
         <div class="af-top"><span class="af-lbl">${esc(fld.label)}</span>${typeTag ? `<span class="af-type">${typeTag}</span>` : ''}</div>
-        <div class="af-val">${esc(fld.proposedValue || fld.currentValue || '')}</div>
+        <div class="af-val">${esc(sub)}</div>
       </div>
-      <span class="af-st ${st}">${badge}</span>
+      <span class="af-st ${st === 'missing' ? 'ready' : st}">${badge}</span>
     </div>`;
   }).join('');
 }
@@ -900,7 +905,7 @@ $('#profileForm').addEventListener('input', debounce(async () => {
 }, 500));
 
 $('#setWidget').addEventListener('change', e => { S.settings.widget = e.target.checked; save({ settings: S.settings }); });
-$('#setPos').addEventListener('change', e => { S.settings.widgetPos = e.target.value; save({ settings: S.settings }); });
+$('#setPos').addEventListener('change', e => { S.settings.widgetPos = e.target.value; delete S.settings.widgetXY; save({ settings: S.settings }); });
 $('#setTheme').addEventListener('change', e => { S.settings.theme = e.target.value; save({ settings: S.settings }); });
 $('#setNameFmt').addEventListener('change', e => { S.settings.resumeNameFmt = e.target.value; save({ settings: S.settings }); refreshForm(); });
 $('#setAI').addEventListener('change', e => { S.settings.useAI = e.target.checked; save({ settings: S.settings }); refreshAI(); });
@@ -911,12 +916,17 @@ $('#wipe').addEventListener('click', async () => {
 
 /* ---------------- Live updates ---------------- */
 const autoScan = debounce(() => { scan(); refreshForm(); }, 900);
+const autoFormRefresh = debounce(() => refreshForm(), 350);
 chrome.tabs.onActivated.addListener(() => autoScan());
 chrome.tabs.onUpdated.addListener((id, info, tab) => { if (tab.active && (info.status === 'complete' || info.url)) autoScan(); });
 chrome.runtime.onMessage.addListener(msg => {
   // The content script detected a (new) job — e.g. LinkedIn switched jobs without a page load.
   if (msg?.type === 'job-detected' && msg.tabId === currentTabId && msg.job?.ok) {
     if (!job || job.url !== msg.job.url || job.description !== msg.job.description) setJob(msg.job);
+  }
+  // Multi-step SPA form changed (e.g. user clicked Next on the webpage).
+  if (msg?.type === 'form-changed' && (msg.tabId === currentTabId || currentTabId == null)) {
+    autoFormRefresh();
   }
 });
 chrome.storage.onChanged.addListener((ch, area) => {
