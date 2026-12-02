@@ -113,6 +113,14 @@
     .cl-in{flex:1;min-width:0;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:11.5px/1.3 inherit;outline:none}
     .cl-in:focus{border-color:#2563eb}
     .cl-row .btn{width:auto;margin-top:0;height:28px;padding:0 10px;font-size:11.5px;flex:none}
+    .jr-top{display:flex;align-items:center;justify-content:space-between;font-size:12px;margin:8px 0 5px;font-variant-numeric:tabular-nums}
+    .jr-bar{height:4px;border-radius:99px;background:var(--soft);overflow:hidden;margin-bottom:8px}
+    .jr-bar i{display:block;height:100%;border-radius:99px;background:#10b981;transition:width .45s cubic-bezier(.22,1,.36,1)}
+    .jr-list{border-left:2px solid #10b981;margin:6px 0 8px 6px;padding-left:10px;display:flex;flex-direction:column;gap:3px;font-size:11.5px}
+    .jr-item{display:flex;align-items:center;justify-content:space-between;gap:6px;color:var(--fg)}
+    .jr-item.pend{color:var(--mut)}
+    .jr-item .ok{color:#10b981;font-weight:700}
+    .btn.em{background:#10b981;color:#052e16;font-weight:700;box-shadow:0 2px 10px rgba(16,185,129,.28)}
     .spin{width:12px;height:12px;border:1.75px solid currentColor;border-right-color:transparent;border-radius:50%;display:inline-block;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:6px}
     @keyframes sp{to{transform:rotate(360deg)}}
   </style><div class="wrap" id="w"></div>`;
@@ -270,10 +278,11 @@
     if (a === 'act') {
       const act = form?.actions?.find(x => x.key === el.dataset.key);
       if (!act) return;
-      formNote = `Clicked “${esc(act.label)}” on the page.`;
+      try { sessionStorage.setItem('shortlist-auto-flow', JSON.stringify({ host: location.hostname, at: Date.now() })); } catch {}
+      formNote = `Clicked “${esc(act.label)}” — watching for next step…`;
       renderForm();
-      await send({ type: 'page-action', key: act.key, frameId: act.frameId });
-      setTimeout(() => { formSig = ''; scheduleForm(1200); }, 300);
+      await send({ type: 'page-action', key: act.key, frameId: act.frameId, label: act.label });
+      setTimeout(() => { formSig = ''; scheduleForm(1000); }, 300);
     }
   });
   root.addEventListener('keydown', e => {
@@ -297,7 +306,7 @@
   const ATS_HOST = /myworkdayjobs|workday|greenhouse|lever\.co|ashbyhq|icims|taleo|smartrecruiters|successfactors|jobvite|bamboohr|workable|recruitee|teamtailor|personio|jazzhr|applytojob|breezy|zohorecruit/i;
   const JOB_BOARD = /(^|\.)(linkedin\.com|indeed\.|naukri\.com|glassdoor\.|foundit\.in|monster\.|dice\.com|wellfound\.com|angel\.co|instahyre\.com|hirist\.|iimjobs\.com|cutshort\.io|internshala\.com|shine\.com|apna\.co)/i;
   const JOBISH_URL = /apply|application|career|jobs?\b|job[-_/]|position|opening|vacanc|candidate|requisition|recruit/i;
-  let form = null, formSig = '', formNote = '', clState = null, formTimer = null, lastFormScan = 0;
+  let form = null, formSig = '', formNote = '', clState = null, formFilledFields = null, formTimer = null, lastFormScan = 0;
   const KIND_TEXT = { signup: 'Create-account form', signin: 'Sign-in form', application: 'Application form' };
   function renderCoverBox() {
     const cl = form?.coverLetter;
@@ -337,7 +346,22 @@
     const prim = form.actions.filter(x => x.primary).slice(0, 2);
     const sec = form.actions.filter(x => !x.primary && !x.isSignup && x.label.length < 22).slice(0, 1);
     const fillLabel = form.kind === 'signin' ? (form.account ? 'Fill login' : 'Fill email') : 'Autofill';
-    const heading = offerSignup ? 'No saved account yet' : KIND_TEXT[form.kind];
+    const heading = offerSignup ? 'No saved account yet' : (form.stepName || KIND_TEXT[form.kind]);
+
+    // Jobright-style live progress bar & checkmark list when fields are detected or filled
+    const fillable = (form.fields || []).filter(f => f.status !== 'missing');
+    const filledSet = new Set((formFilledFields || []).filter(f => f.status === 'filled').map(f => f.id || f.label));
+    const doneCount = fillable.filter(f => f.status === 'filled' || filledSet.has(f.id) || filledSet.has(f.label)).length;
+    const pct = fillable.length ? Math.round((doneCount / fillable.length) * 100) : 0;
+    const showProgress = !offerSignup && fillable.length > 0 && doneCount > 0;
+    const progressHtml = showProgress ? `
+      <div class="jr-top"><b>${pct >= 100 ? 'Completed' : 'In progress'}</b><span>${pct}%</span></div>
+      <div class="jr-bar"><i style="width:${pct}%"></i></div>
+      <div class="jr-list">${fillable.slice(0, 6).map(f => {
+        const ok = f.status === 'filled' || filledSet.has(f.id) || filledSet.has(f.label);
+        return `<div class="jr-item ${ok ? '' : 'pend'}"><span>${esc(f.label)}</span>${ok ? '<span class="ok">✓</span>' : ''}</div>`;
+      }).join('')}</div>` : '';
+
     const sub = offerSignup
       ? `No login saved for this site — click below to open “${esc(form.signupAction.label)}” and autofill your details + a strong password.`
       : offerTailor
@@ -347,6 +371,8 @@
         : `${form.empty} empty field${form.empty === 1 ? '' : 's'}${form.files ? (form.tailoredResume ? ` · tailored resume ready` : ' · resume upload') : ''}`;
     const mainBtns = offerSignup
       ? `<div class="btns"><button class="btn" data-a="goto-signup">${ICON.bolt} Sign up &amp; fill</button><button class="btn ghost" data-a="fill">${fillLabel}</button></div>`
+      : showProgress && prim[0]
+        ? `<button class="btn em" data-a="act" data-key="${prim[0].key}">${esc(prim[0].label)} ▶</button>`
       : offerTailor
         ? `<div class="btns"><button class="btn ai" data-a="tailor-fill">${ICON.spark} Tailor &amp; fill</button><button class="btn ghost" data-a="fill">Use original</button></div>`
         : `<div class="btns"><button class="btn" data-a="fill">${ICON.bolt} ${fillLabel}</button>${prim[0] ? `<button class="btn ghost" data-a="act" data-key="${prim[0].key}" title="Clicks this button on the page">${esc(prim[0].label)}</button>` : `<button class="btn ghost" data-a="open">Open Shortlist</button>`}</div>
@@ -354,9 +380,9 @@
     W.innerHTML = `<div class="card">
       <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span><button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide on this page">${ICON.x}</button></div>
       <div class="body">
-        <div class="job">${heading}</div>
+        <div class="job">${esc(heading)}</div>
         <div class="sub">${esc(form.host)}</div>
-        <p class="muted" style="margin-top:8px;font-size:12px">${sub}</p>
+        ${progressHtml || `<p class="muted" style="margin-top:8px;font-size:12px">${sub}</p>`}
         ${mainBtns}
         ${renderCoverBox()}
         ${formNote ? `<div class="note">${formNote}</div>` : ''}
@@ -389,7 +415,7 @@
     try { sessionStorage.setItem('shortlist-auto-signup', JSON.stringify({ host: location.hostname, at: Date.now() })); } catch {}
     formNote = `<span class="spin"></span>Opening “${esc(act.label)}”…`;
     renderForm();
-    await send({ type: 'page-action', key: act.key, frameId: act.frameId });
+    await send({ type: 'page-action', key: act.key, frameId: act.frameId, label: act.label });
     // Poll for SPA form switch to signup and auto-fill immediately once it appears.
     for (let i = 0; i < 10; i++) {
       await new Promise(r => setTimeout(r, 500));
@@ -405,8 +431,9 @@
   }
   async function runAutofill(prefixHtml = '') {
     if (!prefixHtml) { formNote = '<span class="spin"></span>Filling…'; renderForm(); }
-    const r = await send({ type: 'autofill' });
+    const r = await send({ type: 'autofill', agreeTerms: true });
     if (!r || r.error) { formNote = prefixHtml + esc(r?.error || 'Couldn’t fill this page.'); return renderForm(); }
+    formFilledFields = r.fields || [];
     const bits = [];
     if (r.filled) bits.push(`${r.filled} field${r.filled === 1 ? '' : 's'} filled`);
     if (r.passwordFilled) bits.push(r.generated ? 'strong password created & saved' : 'saved password filled');
@@ -415,8 +442,6 @@
     formNote = prefixHtml + esc(bits.length ? bits.join(' · ') : 'Nothing to fill — fields already have values') + '.';
     if (r.noEmail) formNote += ' Add your email in Shortlist → Profile.';
     if (r.terms) formNote += ' <b>Tick the terms checkbox yourself.</b>';
-    const prim = form?.actions?.find(x => x.primary);
-    if (prim && (r.filled || r.passwordFilled)) formNote += ` Then press “${esc(prim.label)}”.`;
     renderForm();
   }
   async function runForm() {
@@ -441,16 +466,26 @@
     if (!jobContext && !(r.kind === 'application' && (r.files || hasCL))) return;
     const sig = r.kind + '|' + r.actions.map(x => x.label).join(',') + '|' + r.empty + '|' + (r.fields || []).map(f => f.label).join(',') + '|' + (r.signupAction?.label || '') + '|' + (hasCL ? 'cl' : '');
     if (sig === formSig) return;
-    formSig = sig; form = r;
+    formSig = sig; form = r; formFilledFields = null; formNote = '';
     renderForm();
     // Notify an open side panel so its Apply checklist auto-updates on multi-step SPA forms.
     send({ type: 'form-changed' });
-    // Complete pending "Sign up & fill" flow after a full-page redirect to the sign-up page.
+    // Complete pending "Sign up & fill" or guided "Auto-fill next step" flow automatically on new step/page!
+    const hasReadyFields = (r.fields || []).some(f => f.status === 'ready');
     if (r.kind === 'signup') {
       try {
         const pending = JSON.parse(sessionStorage.getItem('shortlist-auto-signup') || 'null');
         if (pending && pending.host === location.hostname && Date.now() - pending.at < 25000) {
           sessionStorage.removeItem('shortlist-auto-signup');
+          return runAutofill();
+        }
+      } catch {}
+    }
+    if (hasReadyFields) {
+      try {
+        const flow = JSON.parse(sessionStorage.getItem('shortlist-auto-flow') || 'null');
+        if (flow && flow.host === location.hostname && Date.now() - flow.at < 30000) {
+          sessionStorage.removeItem('shortlist-auto-flow');
           runAutofill();
         }
       } catch {}

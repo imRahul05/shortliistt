@@ -65,7 +65,26 @@ async function rememberTabJob(tabId, job) {
   await chrome.storage.session.set({ tabJobs });
 }
 async function tabJob(tabId) { const { tabJobs = {} } = await chrome.storage.session.get('tabJobs'); return tabJobs[tabId]; }
-chrome.tabs.onRemoved.addListener(async id => { const { tabJobs = {} } = await chrome.storage.session.get('tabJobs'); if (tabJobs[id]) { delete tabJobs[id]; chrome.storage.session.set({ tabJobs }); } });
+async function getTabSteps(tabId) {
+  if (tabId == null) return [];
+  const { tabSteps = {} } = await chrome.storage.session.get('tabSteps');
+  return tabSteps[tabId] || [];
+}
+async function recordTabStep(tabId, label) {
+  if (tabId == null || !label) return;
+  const { tabSteps = {} } = await chrome.storage.session.get('tabSteps');
+  const list = tabSteps[tabId] || [];
+  if (!list.length || list[list.length - 1].label !== label) {
+    list.push({ label, at: Date.now() });
+    tabSteps[tabId] = list.slice(-8);
+    await chrome.storage.session.set({ tabSteps });
+  }
+}
+chrome.tabs.onRemoved.addListener(async id => {
+  const { tabJobs = {}, tabSteps = {} } = await chrome.storage.session.get(['tabJobs', 'tabSteps']);
+  if (tabJobs[id]) { delete tabJobs[id]; chrome.storage.session.set({ tabJobs }); }
+  if (tabSteps[id]) { delete tabSteps[id]; chrome.storage.session.set({ tabSteps }); }
+});
 
 async function checkFollowUps() {
   const apps = await getApps();
@@ -229,7 +248,8 @@ async function scanTab(tabId) {
   };
   const acc = accounts[best.host];
   const canQuickTailor = !resMeta.tailored && !!resume?.text && !!(targetJob?.url && targetJob?.description);
-  return { ...best, actions, signupAction, coverLetter, fields, tailoredResume: resMeta.tailored, resumeName: resMeta.name, canQuickTailor, tailorJobTitle: targetJob?.title || '', terms: frames.some(f => f.terms), account: acc ? { email: acc.email, at: acc.at } : null };
+  const steps = await getTabSteps(tabId);
+  return { ...best, actions, signupAction, coverLetter, fields, steps, tailoredResume: resMeta.tailored, resumeName: resMeta.name, canQuickTailor, tailorJobTitle: targetJob?.title || '', terms: frames.some(f => f.terms), account: acc ? { email: acc.email, at: acc.at } : null };
 }
 
 async function coverLetterForTab(tabId, { userPrompt = '' } = {}) {
@@ -293,6 +313,7 @@ async function autofillTab(tabId, opts = {}) {
     photo: photo?.dataURL ? photo : null,
     selectedIds: Array.isArray(opts.selectedIds) ? opts.selectedIds : null,
     overwrite: !!opts.overwrite,
+    agreeTerms: opts.agreeTerms !== false,
   };
   const res = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: autofillPage, args: [profile, file, fillOpts] }).catch(e => { throw new Error('Can’t access this page: ' + e.message); });
   const t = res.reduce((a, r) => ({
@@ -303,7 +324,8 @@ async function autofillTab(tabId, opts = {}) {
     terms: a.terms + (r.result?.terms || 0),
     fields: a.fields.concat((r.result?.fields || []).map(f => ({ ...f, frameId: r.frameId }))),
   }), { filled: 0, attached: 0, passwordFilled: 0, terms: 0, fields: [] });
-  return { ...t, tailoredAttached: !!(t.attached && resolved.tailored), resumeName: resolved.name, kind: scan.kind, host: scan.host, generated, usedSaved: scan.kind === 'signin' && !!password, noEmail: !profile.email, actions: scan.actions };
+  const steps = await getTabSteps(tabId);
+  return { ...t, steps, stepName: scan.stepName, tailoredAttached: !!(t.attached && resolved.tailored), resumeName: resolved.name, kind: scan.kind, host: scan.host, generated, usedSaved: scan.kind === 'signin' && !!password, noEmail: !profile.email, actions: scan.actions };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
@@ -311,13 +333,16 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const formTab = msg?.tabId ?? tabId;
   if (msg?.type === 'form-scan' && formTab != null) { scanTab(formTab).then(reply, e => reply({ kind: 'none', error: e.message })); return true; }
   if (msg?.type === 'form-changed' && tabId != null) { chrome.runtime.sendMessage({ type: 'form-changed', tabId }).catch(() => {}); return; }
-  if (msg?.type === 'autofill' && formTab != null) { autofillTab(formTab, { selectedIds: msg.selectedIds, overwrite: msg.overwrite }).then(reply, e => reply({ error: e.message })); return true; }
+  if (msg?.type === 'autofill' && formTab != null) { autofillTab(formTab, { selectedIds: msg.selectedIds, overwrite: msg.overwrite, agreeTerms: msg.agreeTerms }).then(reply, e => reply({ error: e.message })); return true; }
   if (msg?.type === 'quick-tailor' && formTab != null) { quickTailorForTab(formTab).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'cover-letter-fill' && formTab != null) { coverLetterForTab(formTab, { userPrompt: msg.userPrompt || '' }).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'open-studio') { chrome.tabs.create({ url: chrome.runtime.getURL('studio/studio.html') }).then(() => reply({ ok: true }), e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'page-action' && formTab != null) {
     chrome.scripting.executeScript({ target: { tabId: formTab, frameIds: [msg.frameId ?? 0] }, func: clickAction, args: [msg.key] })
-      .then(r => reply({ ok: !!r?.[0]?.result }), e => reply({ ok: false, error: e.message }));
+      .then(async r => {
+        if (r?.[0]?.result && msg.label) await recordTabStep(formTab, msg.label);
+        reply({ ok: !!r?.[0]?.result });
+      }, e => reply({ ok: false, error: e.message }));
     return true;
   }
   if (msg?.type === 'scroll-to-field' && formTab != null && msg.id) {

@@ -350,7 +350,7 @@ $('#tailorBtn').addEventListener('click', async () => {
 
 /* ---------------- Apply tab ---------------- */
 /* ---------------- Apply: form detection, autofill (incl. account creation), page buttons ---------------- */
-let formScan = null;
+let formScan = null, afAutoActive = false, lastAutoFillSig = '';
 const afSelected = new Map(); // fieldId -> boolean
 const afStatus = new Map();   // fieldId -> 'ready' | 'filled' | 'review'
 const KIND = {
@@ -359,38 +359,83 @@ const KIND = {
   application: ['Application form', 'Review detected fields below, then fill in one click.', 'Autofill selected fields'],
   none: ['No form on this page', 'Open a job application, sign-up or sign-in page (Workday, Greenhouse, Lever…).', 'Autofill this page'],
 };
-const CTRL_LABEL = { select: 'Dropdown', combobox: 'Dropdown', file: 'File', password: 'Password', textarea: 'Text', text: '' };
+const CTRL_LABEL = { select: 'Dropdown', combobox: 'Dropdown', file: 'File', password: 'Password', checkbox: 'Check', textarea: 'Text', text: '' };
 
 async function refreshForm() {
   if ($('#tab-apply').hidden) return;
   const t = await activeTab();
-  if (!t || !/^https?:/.test(t.url || '')) { formScan = { kind: 'none', actions: [], fields: [] }; return renderForm(); }
-  formScan = await chrome.runtime.sendMessage({ type: 'form-scan', tabId: t.id }).catch(() => ({ kind: 'none', actions: [], fields: [] }));
+  if (!t || !/^https?:/.test(t.url || '')) { formScan = { kind: 'none', actions: [], fields: [], steps: [] }; return renderForm(); }
+  formScan = await chrome.runtime.sendMessage({ type: 'form-scan', tabId: t.id }).catch(() => ({ kind: 'none', actions: [], fields: [], steps: [] }));
   formScan.tabId = t.id;
   for (const fld of (formScan.fields || [])) {
     if (!afSelected.has(fld.id)) afSelected.set(fld.id, !!fld.checked);
     if (!afStatus.has(fld.id)) afStatus.set(fld.id, fld.status || 'ready');
   }
   renderForm(); renderVault();
+  // Auto-fill next page seamlessly when an active autofill session advances to a new step/page!
+  const fillableReady = (formScan.fields || []).filter(fld => fld.status === 'ready');
+  const stepSig = `${t.url}|${formScan.stepName}|${fillableReady.map(f => f.id).join(',')}`;
+  if (afAutoActive && $('#afAutoNext')?.checked && formScan.kind !== 'none' && fillableReady.length > 0 && stepSig !== lastAutoFillSig) {
+    lastAutoFillSig = stepSig;
+    runPanelAutofill(true);
+  }
 }
 
 function renderFieldChecklist() {
-  const f = formScan || { fields: [] };
+  const f = formScan || { fields: [], steps: [] };
   const fields = f.fields || [];
   const wrap = $('#afFieldsWrap');
   const bar = $('#afBar');
-  if (!fields.length) { wrap.hidden = true; bar.hidden = true; return; }
-  wrap.hidden = false;
+  const head = $('#jrHead');
+  const tl = $('#jrTimeline');
+  const nextBtn = $('#jrNextBtn');
+  if (f.kind === 'none' && !fields.length) {
+    wrap.hidden = true; bar.hidden = true; head.hidden = true; tl.hidden = true; nextBtn.hidden = true;
+    return;
+  }
   const fillableFields = fields.filter(fld => fld.status !== 'missing');
   const checkedCount = fillableFields.filter(fld => afSelected.get(fld.id) ?? fld.checked).length;
   const filledCount = fillableFields.filter(fld => (afStatus.get(fld.id) || fld.status) === 'filled').length;
+  const pctDone = fillableFields.length ? Math.round((filledCount / fillableFields.length) * 100) : (f.kind !== 'none' ? 100 : 0);
+
+  // Jobright-style top progress header + emerald bar
+  head.hidden = false;
+  bar.hidden = false;
+  $('#jrState').textContent = pctDone >= 100 && filledCount > 0 ? 'Completed' : filledCount > 0 ? 'In progress' : 'Ready';
+  $('#jrPct').textContent = `${pctDone}%`;
+  $('#afBarFill').style.width = `${pctDone}%`;
+
+  // Jobright-style visual step timeline (prior completed steps + current step with emerald left guide)
+  const prevSteps = (f.steps || []).filter(s => s.label && s.label.toLowerCase() !== (f.stepName || '').toLowerCase());
+  const curStepDone = fillableFields.length > 0 && filledCount === fillableFields.length;
+  const stepHtml = prevSteps.map(s => `<div class="jr-step"><span class="jr-tick done">✓</span><span>${esc(s.label)}</span></div>`).join('')
+    + (f.stepName ? `<div class="jr-step"><span class="jr-tick ${curStepDone ? 'done' : 'pend'}">${curStepDone ? '✓' : '•'}</span><span>${esc(f.stepName)}</span></div>` : '')
+    + (fillableFields.length ? `<div class="jr-sub">${fillableFields.map(fld => {
+      const done = (afStatus.get(fld.id) || fld.status) === 'filled';
+      return `<div class="jr-sub-item ${done ? 'done' : 'pend'}" data-fid="${esc(fld.id)}" data-frame="${fld.frameId ?? 0}"><span>${esc(fld.label)}</span>${done ? '<span class="mini-ok">✓</span>' : ''}</div>`;
+    }).join('')}</div>` : '');
+  tl.hidden = !stepHtml;
+  tl.innerHTML = stepHtml;
+
+  // Big emerald next-step CTA (e.g. "Create Account ▶" / "Next ▶") once current step has filled fields
+  const prim = (f.actions || []).find(a => a.primary);
+  if (prim && (filledCount > 0 || pctDone >= 100)) {
+    nextBtn.hidden = false;
+    nextBtn.textContent = `${prim.label} ▶`;
+    nextBtn.dataset.key = prim.key;
+    nextBtn.dataset.frame = String(prim.frameId ?? 0);
+    nextBtn.dataset.label = prim.label;
+  } else {
+    nextBtn.hidden = true;
+  }
+
+  if (!fields.length) { wrap.hidden = true; return; }
+  wrap.hidden = false;
   $('#afCount').textContent = fillableFields.length
     ? `${checkedCount}/${fillableFields.length} ready${fields.length > fillableFields.length ? ` · ${fields.length - fillableFields.length} manual` : ''}`
     : `${fields.length} field${fields.length === 1 ? '' : 's'} detected`;
   $('#afAll').checked = fillableFields.length > 0 && checkedCount === fillableFields.length;
   $('#afAll').indeterminate = checkedCount > 0 && checkedCount < fillableFields.length;
-  bar.hidden = !filledCount || !fillableFields.length;
-  $('#afBarFill').style.width = fillableFields.length ? `${Math.round((filledCount / fillableFields.length) * 100)}%` : '0%';
 
   $('#afFields').innerHTML = fields.map(fld => {
     const isMissing = fld.status === 'missing';
@@ -409,6 +454,22 @@ function renderFieldChecklist() {
     </div>`;
   }).join('');
 }
+
+$('#jrTimeline').addEventListener('click', e => {
+  const item = e.target.closest('.jr-sub-item[data-fid]'); if (!item || !formScan?.tabId) return;
+  chrome.runtime.sendMessage({ type: 'scroll-to-field', tabId: formScan.tabId, id: item.dataset.fid, frameId: +item.dataset.frame }).catch(() => {});
+});
+
+$('#jrNextBtn').addEventListener('click', async () => {
+  const b = $('#jrNextBtn');
+  if (!formScan?.tabId || !b.dataset.key) return;
+  afAutoActive = !!$('#afAutoNext')?.checked;
+  busy(b, true, `${b.dataset.label || 'Continuing'}…`);
+  const r = await chrome.runtime.sendMessage({ type: 'page-action', tabId: formScan.tabId, key: b.dataset.key, frameId: +b.dataset.frame, label: b.dataset.label || '' });
+  busy(b, false);
+  if (!r?.ok) toast('That button is no longer on the page');
+  setTimeout(refreshForm, 1200);
+});
 
 function renderForm() {
   const f = formScan || { kind: 'none', actions: [], fields: [] };
@@ -489,18 +550,22 @@ $('#afFields').addEventListener('click', e => {
   chrome.runtime.sendMessage({ type: 'scroll-to-field', tabId: formScan.tabId, id: row.dataset.fid, frameId: +row.dataset.frame }).catch(() => {});
 });
 
-$('#autofillBtn').addEventListener('click', async () => {
+let afFilling = false;
+async function runPanelAutofill(isAuto = false) {
+  if (afFilling) return;
   const t = await activeTab();
-  if (!t || !/^https?:/.test(t.url || '')) return toast('Open an application form first');
-  if (!S.profile.email) toast('Tip: add your email in Profile so it can be filled', 3000);
+  if (!t || !/^https?:/.test(t.url || '')) return isAuto ? null : toast('Open an application form first');
+  if (!isAuto && !S.profile.email) toast('Tip: add your email in Profile so it can be filled', 3000);
+  afFilling = true;
+  if (!isAuto) afAutoActive = !!$('#afAutoNext')?.checked;
   const btn = $('#autofillBtn');
   const note = $('#autofillStatus');
-  const offerSignup = formScan?.kind === 'signin' && !formScan?.account && !!formScan?.signupAction;
+  const offerSignup = !isAuto && formScan?.kind === 'signin' && !formScan?.account && !!formScan?.signupAction;
 
   if (offerSignup) {
     busy(btn, true, `Opening ${formScan.signupAction.label}…`);
     try {
-      await chrome.runtime.sendMessage({ type: 'page-action', tabId: t.id, key: formScan.signupAction.key, frameId: formScan.signupAction.frameId ?? 0 });
+      await chrome.runtime.sendMessage({ type: 'page-action', tabId: t.id, key: formScan.signupAction.key, frameId: formScan.signupAction.frameId ?? 0, label: formScan.signupAction.label });
       // Wait for the sign-up form to appear (SPA or page redirect) and auto-fill it automatically.
       let ready = false;
       for (let i = 0; i < 12; i++) {
@@ -512,6 +577,7 @@ $('#autofillBtn').addEventListener('click', async () => {
         note.textContent = `Clicked “${formScan.signupAction.label}”. Once the sign-up form loads, click Autofill.`;
         note.hidden = false;
         busy(btn, false);
+        afFilling = false;
         return refreshForm();
       }
       busy(btn, true, 'Filling sign-up form…');
@@ -519,17 +585,20 @@ $('#autofillBtn').addEventListener('click', async () => {
       note.textContent = e.message || 'Could not open sign-up form';
       note.hidden = false;
       busy(btn, false);
+      afFilling = false;
       return refreshForm();
     }
   } else {
-    busy(btn, true, 'Filling…');
+    busy(btn, true, isAuto ? 'Auto-filling next step…' : 'Filling…');
   }
 
   const fields = formScan?.fields || [];
-  const selectedIds = !offerSignup && fields.length ? fields.filter(fld => afSelected.get(fld.id) ?? fld.checked).map(fld => fld.id) : null;
-  const overwrite = $('#afOverwrite').checked;
+  const selectedIds = !offerSignup && !isAuto && fields.length
+    ? fields.filter(fld => fld.status !== 'missing' && (afSelected.get(fld.id) ?? fld.checked)).map(fld => fld.id)
+    : null;
+  const overwrite = !isAuto && $('#afOverwrite').checked;
   try {
-    const r = await chrome.runtime.sendMessage({ type: 'autofill', tabId: t.id, selectedIds, overwrite });
+    const r = await chrome.runtime.sendMessage({ type: 'autofill', tabId: t.id, selectedIds, overwrite, agreeTerms: true });
     if (r?.error) throw new Error(r.error);
     for (const rf of (r.fields || [])) {
       if (rf.id) afStatus.set(rf.id, rf.status || 'filled');
@@ -538,24 +607,27 @@ $('#autofillBtn').addEventListener('click', async () => {
     const bits = [];
     if (r.filled) bits.push(`${r.filled} field${r.filled === 1 ? '' : 's'} filled`);
     if (r.passwordFilled) bits.push(r.generated ? 'strong password created and saved below' : 'saved password filled');
-    if (r.attached) bits.push(r.tailoredAttached ? 'tailored resume auto-attached' : 'resume attached');
+    if (r.attached) bits.push(r.tailoredAttached ? `attached ${r.resumeName}` : 'resume attached');
     if (r.photo) bits.push('photo attached');
     if (reviewCount) bits.push(`${reviewCount} dropdown${reviewCount === 1 ? '' : 's'} need review`);
     let html = esc(bits.length ? bits.join(' · ') : 'Nothing new to fill — the fields already have values') + '.';
     if (r.terms) html += ' <b>Tick the terms/consent checkbox on the page yourself.</b>';
     const prim = r.actions?.find(a => a.primary);
-    if (prim && (r.filled || r.passwordFilled)) html += ` Then press <b style="color:inherit">${esc(prim.label)}</b> below or on the page.`;
+    if (prim && (r.filled || r.passwordFilled)) html += ` Ready — press <b style="color:inherit">${esc(prim.label)} ▶</b> below.`;
     note.innerHTML = html; note.hidden = false;
   } catch (e) { note.textContent = e.message || 'Can’t access this page'; note.hidden = false; }
   busy(btn, false);
+  afFilling = false;
   renderFieldChecklist();
   refreshForm();
-});
+}
+$('#autofillBtn').addEventListener('click', () => runPanelAutofill(false));
 $('#pageActions').addEventListener('click', async e => {
   const b = e.target.closest('button[data-key]'); if (!b || !formScan?.tabId) return;
-  const r = await chrome.runtime.sendMessage({ type: 'page-action', tabId: formScan.tabId, key: b.dataset.key, frameId: +b.dataset.frame });
+  afAutoActive = !!$('#afAutoNext')?.checked;
+  const r = await chrome.runtime.sendMessage({ type: 'page-action', tabId: formScan.tabId, key: b.dataset.key, frameId: +b.dataset.frame, label: b.textContent.trim() });
   if (!r?.ok) toast('That button is no longer on the page'); else toast(`Clicked “${b.textContent}”`);
-  setTimeout(refreshForm, 1500);
+  setTimeout(refreshForm, 1200);
 });
 
 /* Saved logins created by Shortlist (per site) */
