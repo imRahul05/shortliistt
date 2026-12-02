@@ -4,6 +4,7 @@ import { analyzeJob, matchJob } from '../lib/matcher.js';
 import { parseResumeModel, modelToText, modelSections, renderResumeHTML, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename } from '../lib/resume-model.js';
 import { cleanResumeText } from '../lib/resume-parser.js';
 import { sanitizeCompany, fillValues } from '../lib/ai-guide.js';
+import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from '../lib/screening.js';
 import { md } from '../lib/ui.js';
 const text = cleanResumeText(RESUME);
 const model = parseResumeModel(text);
@@ -59,4 +60,22 @@ assert.equal(formatResumeFilename(model, sampleJob, 'name_role'), 'RAHUL_SHARMA_
 assert.equal(formatResumeFilename(model, sampleJob, 'name_company'), 'RAHUL_SHARMA_Acme_Payments');
 assert.equal(formatResumeFilename(model, sampleJob, 'name_jobid'), 'RAHUL_SHARMA_JR90812');
 assert.ok(!/tailored/i.test(formatResumeFilename(model, sampleJob, 'name_role')));
+
+// Screening question auto-answer assertions (tailored resume + JD + private-field guard)
+const know = buildCandidateKnowledge({
+  resumeText: text + '\nSkills: React, TypeScript, Next.js, Tailwind CSS',
+  tailoredText: modelToText(model),
+  job: JOB,
+  profile: { yearsExperience: 7 },
+});
+const feAns = answerScreeningQuestion('1. Which frontend technologies have you worked with?', know);
+assert.ok(feAns && feAns.includes('React') && feAns.includes('TypeScript'), `Expected frontend skills, got: ${feAns}`);
+const beAns = answerScreeningQuestion('2. Which backend technologies have you worked with?', know);
+assert.ok(beAns && beAns.includes('Spring Boot') && beAns.includes('Node.js'), `Expected backend skills, got: ${beAns}`);
+const dbAns = answerScreeningQuestion('3. Have you worked with databases such as PostgreSQL, MySQL or MongoDB?', know);
+assert.ok(dbAns && /^Yes\b/.test(dbAns) && dbAns.includes('MySQL') && dbAns.includes('MongoDB') && dbAns.includes('PostgreSQL'), `Expected database answer, got: ${dbAns}`);
+assert.equal(answerScreeningQuestion('4. What is your current CTC?', know), null);
+assert.equal(shouldAskAI('4. What is your current CTC?'), false);
+assert.equal(shouldAskAI('Why do you want to join our engineering team?'), true);
+console.log('SCREENING ANSWERS:', { feAns, beAns, dbAns });
 console.log('ALL ASSERTIONS PASSED');

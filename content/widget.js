@@ -401,18 +401,23 @@
     const fillLabel = form.kind === 'signin' ? (form.account ? 'Fill login' : 'Fill email') : 'Autofill';
     const heading = offerSignup ? 'No saved account yet' : (form.stepName || KIND_TEXT[form.kind]);
 
-    // Jobright-style live progress bar & checkmark list when fields are detected or filled
-    const fillable = (form.fields || []).filter(f => f.status !== 'missing');
+    // Jobright-style live progress bar & checkmark list across all visible form fields (never falsely 100% when manual questions remain)
+    const allFields = form.fields || [];
     const filledSet = new Set((formFilledFields || []).filter(f => f.status === 'filled').map(f => f.id || f.label));
-    const doneCount = fillable.filter(f => f.status === 'filled' || filledSet.has(f.id) || filledSet.has(f.label)).length;
-    const pct = fillable.length ? Math.round((doneCount / fillable.length) * 100) : 0;
-    const showProgress = !offerSignup && fillable.length > 0 && doneCount > 0;
+    const isFieldDone = f => f.status === 'filled' || filledSet.has(f.id) || filledSet.has(f.label);
+    const doneCount = allFields.filter(isFieldDone).length;
+    const readyRemaining = allFields.filter(f => f.status === 'ready' && !isFieldDone(f)).length;
+    const missingCount = allFields.filter(f => f.status === 'missing' && !isFieldDone(f)).length;
+    const pct = allFields.length ? Math.round((doneCount / allFields.length) * 100) : 0;
+    const showProgress = !offerSignup && allFields.length > 0 && (doneCount > 0 || missingCount > 0);
+    const shortLbl = s => { const t = String(s || '').replace(/^\s*\d+\.\s*/, ''); return t.length > 34 ? t.slice(0, 33) + '…' : t; };
     const progressHtml = showProgress ? `
-      <div class="jr-top"><b>${pct >= 100 ? 'Completed' : 'In progress'}</b><span>${pct}%</span></div>
+      <div class="jr-top"><b>${pct >= 100 ? 'Completed' : readyRemaining ? `${readyRemaining} ready to autofill` : `${missingCount} need${missingCount === 1 ? 's' : ''} your input`}</b><span>${pct}%</span></div>
       <div class="jr-bar"><i style="width:${pct}%"></i></div>
-      <div class="jr-list">${fillable.slice(0, 6).map(f => {
-        const ok = f.status === 'filled' || filledSet.has(f.id) || filledSet.has(f.label);
-        return `<div class="jr-item ${ok ? '' : 'pend'}"><span>${esc(f.label)}</span>${ok ? '<span class="ok">✓</span>' : ''}</div>`;
+      <div class="jr-list">${allFields.slice(0, 7).map(f => {
+        const ok = isFieldDone(f);
+        const tag = ok ? '<span class="ok">✓</span>' : f.status === 'missing' ? '<span style="color:var(--warn);font-size:10.5px;font-weight:600">Manual</span>' : '<span style="color:var(--mut);font-size:10.5px">Auto</span>';
+        return `<div class="jr-item ${ok ? '' : 'pend'}" title="${esc(f.label)}"><span>${esc(shortLbl(f.label))}</span>${tag}</div>`;
       }).join('')}</div>` : '';
 
     const sub = offerSignup
@@ -422,12 +427,12 @@
         : form.kind === 'signup' ? (form.account ? 'Your saved login for this site will be used.' : 'Fills your name and email, plus a strong password saved in Shortlist.')
         : form.kind === 'signin' ? (form.account ? `Saved login: ${esc(form.account.email || 'available')}` : 'No saved login for this site yet.')
         : `${form.empty} empty field${form.empty === 1 ? '' : 's'}${form.files ? (form.tailoredResume ? ` · tailored resume ready` : ' · resume upload') : ''}`;
-    const hasRemaining = showProgress && pct < 100 && fillable.some(f => f.status === 'ready' && !filledSet.has(f.id) && !filledSet.has(f.label));
+    const hasRemaining = readyRemaining > 0;
     const mainBtns = offerSignup
       ? `<div class="btns"><button class="btn" data-a="goto-signup">${ICON.bolt} Sign up &amp; fill</button><button class="btn ghost" data-a="fill">${fillLabel}</button></div>`
       : showProgress && prim[0]
         ? (hasRemaining
-          ? `<div class="btns"><button class="btn" data-a="fill">${ICON.bolt} Fill rest</button><button class="btn em" data-a="act" data-key="${prim[0].key}">${esc(prim[0].label)} ▶</button></div>`
+          ? `<div class="btns"><button class="btn" data-a="fill">${ICON.bolt} Autofill (${readyRemaining})</button><button class="btn em" data-a="act" data-key="${prim[0].key}">${esc(prim[0].label)} ▶</button></div>`
           : `<button class="btn em" data-a="act" data-key="${prim[0].key}">${esc(prim[0].label)} ▶</button>`)
       : offerTailor
         ? `<div class="btns"><button class="btn ai" data-a="tailor-fill">${ICON.spark} Tailor &amp; fill</button><button class="btn ghost" data-a="fill">Use original</button></div>${prim[0] ? `<button class="btn em" data-a="act" data-key="${prim[0].key}" style="margin-top:6px">${esc(prim[0].label)} ▶</button>` : ''}`

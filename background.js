@@ -3,8 +3,9 @@ import { analyzeJob, matchJob, effectiveProfile, isOwnContent } from './lib/matc
 import { parseResumeModel, modelToText, modelSections, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, missingFromResume, addEntry } from './lib/resume-model.js';
 import { modelToDocx, letterToDocx } from './lib/docx.js';
 import { templateLetter, defaultLetterMeta, relevantEntries } from './lib/letter.js';
-import { aiAvailability, aiCoverLetter } from './lib/ai.js';
+import { aiAvailability, aiCoverLetter, aiShortAnswer } from './lib/ai.js';
 import { scanForm, autofillPage, clickAction, scrollToField, fillCoverLetter, generatePassword } from './lib/autofill.js';
+import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from './lib/screening.js';
 import { upsertApp, getApps, appKey, dueFollowUps, daysAgo } from './lib/tracker.js';
 
 const setup = () => {
@@ -241,7 +242,23 @@ async function scanTab(tabId) {
   const best = frames[0] || { kind: 'none', actions: [], fields: [], host: '' };
   const actions = frames.flatMap(f => (f.actions || []).map(a => ({ ...a, frameId: f.frameId })));
   const signupAction = actions.find(a => a.isSignup) || null;
-  const fields = frames.flatMap(f => (f.fields || []).map(fld => ({ ...fld, frameId: f.frameId })));
+  const rawFields = frames.flatMap(f => (f.fields || []).map(fld => ({ ...fld, frameId: f.frameId })));
+  // Enrich unmatched screening questions (e.g. frontend/backend/database tech stack) using tailored resume + JD.
+  const tailoredModel = targetJob?.url ? tailored[targetJob.url] : null;
+  const tailoredText = tailoredModel ? modelToText(tailoredModel) : '';
+  const knowledge = resume?.text ? buildCandidateKnowledge({ resumeText: resume.text, tailoredText, job: targetJob, profile }) : null;
+  let screeningHits = 0;
+  const fields = rawFields.map(fld => {
+    if (knowledge && fld.status === 'missing' && fld.controlType !== 'file') {
+      const ans = answerScreeningQuestion(fld.label, knowledge);
+      if (ans) {
+        screeningHits++;
+        return { ...fld, status: 'ready', matchedKey: 'screening', proposedValue: ans, checked: true, source: 'resume' };
+      }
+    }
+    return fld;
+  });
+  const kind = (best.kind === 'none' && screeningHits > 0) ? 'application' : best.kind;
   const coverLetter = {
     text: frames.some(f => f.coverLetter?.text),
     file: frames.some(f => f.coverLetter?.file),
@@ -249,7 +266,7 @@ async function scanTab(tabId) {
   const acc = accounts[best.host];
   const canQuickTailor = !resMeta.tailored && !!resume?.text && !!(targetJob?.url && targetJob?.description);
   const steps = await getTabSteps(tabId);
-  return { ...best, actions, signupAction, coverLetter, fields, steps, tailoredResume: resMeta.tailored, resumeName: resMeta.name, canQuickTailor, tailorJobTitle: targetJob?.title || '', terms: frames.some(f => f.terms), account: acc ? { email: acc.email, at: acc.at } : null };
+  return { ...best, kind, actions, signupAction, coverLetter, fields, steps, tailoredResume: resMeta.tailored, resumeName: resMeta.name, canQuickTailor, tailorJobTitle: targetJob?.title || '', terms: frames.some(f => f.terms), account: acc ? { email: acc.email, at: acc.at } : null };
 }
 
 async function coverLetterForTab(tabId, { userPrompt = '' } = {}) {
@@ -308,12 +325,46 @@ async function autofillTab(tabId, opts = {}) {
   } else if (scan.kind === 'signin') password = accounts[scan.host]?.password || null;
   const resolved = await resolveResumeForTab(tabId, resume, tailored, currentJob, settings, true);
   const file = resolved.dataURL ? { dataURL: resolved.dataURL, name: resolved.name } : null;
+
+  // Collect deterministic screening answers (already enriched in scanTab) + optional on-device AI answers for open-ended questions.
+  const selectedSet = Array.isArray(opts.selectedIds) ? new Set(opts.selectedIds) : null;
+  const customAnswers = {};
+  for (const f of (scan.fields || [])) {
+    if (f.matchedKey === 'screening' && f.proposedValue && f.id && (!selectedSet || selectedSet.has(f.id))) {
+      customAnswers[f.id] = f.proposedValue;
+    }
+  }
+  const openQuestions = (scan.fields || []).filter(f =>
+    f.status === 'missing' && f.id && !customAnswers[f.id] && (!selectedSet || selectedSet.has(f.id)) && shouldAskAI(f.label)
+  ).slice(0, 3);
+  if (openQuestions.length && resume?.text && settings?.useAI !== false) {
+    try {
+      const avail = await aiAvailability();
+      if (avail === 'available') {
+        const targetJob = await resolveTargetJob(tabId, currentJob);
+        const jobA = targetJob?.description ? analyzeJob(targetJob) : null;
+        const tailoredModel = targetJob?.url ? tailored[targetJob.url] : null;
+        const rText = tailoredModel ? modelToText(tailoredModel) : resume.text;
+        for (const q of openQuestions) {
+          const ac = new AbortController();
+          const tmr = setTimeout(() => ac.abort(), 6500);
+          try {
+            const ans = (await aiShortAnswer({ jobA, resumeText: rText, question: q.label, profile }, { signal: ac.signal })).trim();
+            if (ans) customAnswers[q.id] = ans;
+          } catch {}
+          clearTimeout(tmr);
+        }
+      }
+    } catch {}
+  }
+
   const fillOpts = {
     password,
     photo: photo?.dataURL ? photo : null,
     selectedIds: Array.isArray(opts.selectedIds) ? opts.selectedIds : null,
     overwrite: !!opts.overwrite,
     agreeTerms: opts.agreeTerms !== false,
+    customAnswers,
   };
   const res = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: autofillPage, args: [profile, file, fillOpts] }).catch(e => { throw new Error('Can’t access this page: ' + e.message); });
   const t = res.reduce((a, r) => ({
