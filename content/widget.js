@@ -444,18 +444,22 @@
     if (r.terms) formNote += ' <b>Tick the terms checkbox yourself.</b>';
     renderForm();
   }
+  const NON_JOB_HOST = /(^|\.)(chatgpt\.com|openai\.com|claude\.ai|gemini\.google\.com|perplexity\.ai|poe\.com|mail\.google\.com|docs\.google\.com|drive\.google\.com|sheets\.google\.com|calendar\.google\.com|meet\.google\.com|outlook\.|github\.com|gitlab\.com|stackoverflow\.com|slack\.com|discord\.com|notion\.so|figma\.com|linear\.app|youtube\.com|twitter\.com|x\.com|reddit\.com|instagram\.com|facebook\.com|whatsapp\.com|telegram\.org|amazon\.|flipkart\.|netflix\.com|spotify\.com|vercel\.com|netlify\.com)$/i;
   async function runForm() {
     if (!alive || !settings.widget) return;
+    if (NON_JOB_HOST.test(location.hostname)) { if (form) { form = null; hide(); } return; }
     const onBoard = JOB_BOARD.test(location.hostname);
-    // On job boards (e.g. LinkedIn Easy Apply), only scan when a modal/form has a cover letter or file upload.
-    const hasCoverHint = /cover[\s_-]*letter/i.test(document.body?.innerText?.slice(0, 12000) || '') && !!document.querySelector('textarea, input[type=file]');
-    if (onBoard && !hasCoverHint) return;
-    if (lastHash && !hasCoverHint) return;
+    // Check actual form controls (never document.body.innerText!) for cover-letter or resume upload signals.
+    const ctrlText = el => [el.name, el.id, el.placeholder, el.getAttribute('aria-label'), el.closest('label, .field, .form-group, [class*="field"], [class*="upload"], [class*="modal"], [role="dialog"]')?.textContent?.slice(0, 160)].filter(Boolean).join(' ');
+    const hasCoverCtrl = [...document.querySelectorAll('textarea, input[type=file]')].some(el => /cover[\s_-]*letter|letter of (interest|motivation)/i.test(ctrlText(el)));
+    const hasResumeUpload = [...document.querySelectorAll('input[type=file]')].some(el => /resume|cv|curriculum/i.test(ctrlText(el)));
+    if (onBoard && !hasCoverCtrl) return;
+    if (lastHash && !hasCoverCtrl) return;
     const inputs = document.querySelectorAll('input:not([type=hidden]), textarea, select').length;
-    const hasKey = document.querySelector('input[type=email], input[type=password], input[type=file], [data-automation-id*="email" i], [data-automation-id*="password" i]');
-    if (!hasKey && !hasCoverHint && inputs < 3) { if (form) { form = null; hide(); } return; }
-    const jobContext = ATS_HOST.test(location.hostname) || JOBISH_URL.test(location.pathname + location.search) || hasCoverHint;
-    if (!jobContext && !document.querySelector('input[type=file]')) return; // ordinary sites: never scan
+    const hasKey = document.querySelector('input[type=email], input[type=password], [data-automation-id*="email" i], [data-automation-id*="password" i]');
+    if (!hasKey && !hasCoverCtrl && !hasResumeUpload && inputs < 3) { if (form) { form = null; hide(); } return; }
+    const jobContext = ATS_HOST.test(location.hostname) || JOBISH_URL.test(location.pathname + location.search) || hasCoverCtrl || hasResumeUpload;
+    if (!jobContext) return; // ordinary websites (even those with a generic file-attach button): never trigger
     if (Date.now() - lastFormScan < 2500) return scheduleForm(2600);
     lastFormScan = Date.now();
     const r = await send({ type: 'form-scan' });
@@ -463,7 +467,6 @@
     if (!r || r.kind === 'none' || (lastHash && !hasCL)) { if (form && !lastHash) { form = null; hide(); } return; }
     // On job boards, only surface the form card when a cover letter field is actually present.
     if (onBoard && !hasCL) return;
-    if (!jobContext && !(r.kind === 'application' && (r.files || hasCL))) return;
     const sig = r.kind + '|' + r.actions.map(x => x.label).join(',') + '|' + r.empty + '|' + (r.fields || []).map(f => f.label).join(',') + '|' + (r.signupAction?.label || '') + '|' + (hasCL ? 'cl' : '');
     if (sig === formSig) return;
     formSig = sig; form = r; formFilledFields = null; formNote = '';
