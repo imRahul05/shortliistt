@@ -5,7 +5,7 @@ import { extractResumeFile, cleanResumeText, stripRich } from '../lib/resume-par
 import { templateLetter, defaultLetterMeta, relevantEntries } from '../lib/letter.js';
 import { STATUSES, STATUS_LABEL, appKey, getApps, upsertApp, removeApp, dueFollowUps, agoText, toCSV } from '../lib/tracker.js';
 import { importGitHub, importLinkedIn, githubUsername, mergeList, KEYS, yearsFromWork, fmtYM, parseMonth } from '../lib/importers.js';
-import { parseResumeModel, modelSections } from '../lib/resume-model.js';
+import { parseResumeModel, modelToText, modelSections } from '../lib/resume-model.js';
 import { aiAvailability, AI_LABEL, aiInsights, aiAnswer, aiCoverLetter, downloadModel, aiParseResume, aiJobRequirements, summarizeJob } from '../lib/ai.js';
 import { $, $$, toast, md, download, busy, scoreClass, scoreColor, ICON, MARK, fmtMonths, fmtMonth } from '../lib/ui.js';
 import { escapeHtml as esc, debounce } from '../lib/text.js';
@@ -13,6 +13,30 @@ import { escapeHtml as esc, debounce } from '../lib/text.js';
 let S = await getState();
 let job = null, jobA = null, match = null, aiState = 'unsupported', currentTabId = null;
 const aiReqCache = new Map();
+
+/* ---------------- Side panel open/close presence port ---------------- */
+(async () => {
+  try {
+    // Only report side-panel presence when actually inside the side panel (not when opened as a tab from a notification).
+    const asTab = await chrome.tabs.getCurrent().catch(() => null);
+    if (asTab) return;
+    const win = await chrome.windows.getCurrent().catch(() => null);
+    if (win?.id == null) return;
+    let panelPort = null;
+    const connectPanel = () => {
+      try {
+        panelPort = chrome.runtime.connect({ name: `sidepanel:${win.id}` });
+        panelPort.onDisconnect.addListener(() => {
+          panelPort = null;
+          // Reconnect if Chrome restarted the MV3 service worker while the panel remained open.
+          if (document.visibilityState !== 'hidden') setTimeout(connectPanel, 300);
+        });
+      } catch {}
+    };
+    connectPanel();
+    window.addEventListener('pagehide', () => { try { panelPort?.disconnect(); } catch {} });
+  } catch {}
+})();
 
 /* ---------------- Icons ---------------- */
 $('#brandMark').outerHTML = MARK;
@@ -140,7 +164,11 @@ function setJob(j) {
 function rescore() {
   if (!jobA) return;
   if (!S.resume?.text) { showState('needResume'); return; }
-  match = matchJob(jobA, { text: S.resume.text, sections: S.resume.sections, profile: prof() });
+  const savedTailored = job?.url ? S.tailored?.[job.url] : null;
+  const resumeDoc = savedTailored
+    ? { text: modelToText(savedTailored), sections: modelSections(savedTailored), profile: prof() }
+    : { text: S.resume.text, sections: S.resume.sections, profile: prof() };
+  match = matchJob(jobA, resumeDoc);
   showState('job');
   renderMatch();
   renderTrackRow();
@@ -304,46 +332,122 @@ $('#tailorBtn').addEventListener('click', async () => {
 /* ---------------- Apply tab ---------------- */
 /* ---------------- Apply: form detection, autofill (incl. account creation), page buttons ---------------- */
 let formScan = null;
+const afSelected = new Map(); // fieldId -> boolean
+const afStatus = new Map();   // fieldId -> 'ready' | 'filled' | 'review'
 const KIND = {
   signup: ['Create-account form', 'Fills your name and email and creates a strong password, saved here so you can sign in later.', 'Autofill & create password'],
   signin: ['Sign-in form', '', 'Fill saved login'],
-  application: ['Application form', 'Fills your details and attaches your resume. Review before submitting.', 'Autofill this page'],
+  application: ['Application form', 'Review detected fields below, then fill in one click.', 'Autofill selected fields'],
   none: ['No form on this page', 'Open a job application, sign-up or sign-in page (Workday, Greenhouse, Lever…).', 'Autofill this page'],
 };
+const CTRL_LABEL = { select: 'Dropdown', combobox: 'Dropdown', file: 'File', password: 'Password', textarea: 'Text', text: '' };
+
 async function refreshForm() {
   if ($('#tab-apply').hidden) return;
   const t = await activeTab();
-  if (!t || !/^https?:/.test(t.url || '')) { formScan = { kind: 'none', actions: [] }; return renderForm(); }
-  formScan = await chrome.runtime.sendMessage({ type: 'form-scan', tabId: t.id }).catch(() => ({ kind: 'none', actions: [] }));
+  if (!t || !/^https?:/.test(t.url || '')) { formScan = { kind: 'none', actions: [], fields: [] }; return renderForm(); }
+  formScan = await chrome.runtime.sendMessage({ type: 'form-scan', tabId: t.id }).catch(() => ({ kind: 'none', actions: [], fields: [] }));
   formScan.tabId = t.id;
+  for (const fld of (formScan.fields || [])) {
+    if (!afSelected.has(fld.id)) afSelected.set(fld.id, !!fld.checked);
+    if (!afStatus.has(fld.id)) afStatus.set(fld.id, fld.status || 'ready');
+  }
   renderForm(); renderVault();
 }
+
+function renderFieldChecklist() {
+  const f = formScan || { fields: [] };
+  const fields = f.fields || [];
+  const wrap = $('#afFieldsWrap');
+  const bar = $('#afBar');
+  if (!fields.length) { wrap.hidden = true; bar.hidden = true; return; }
+  wrap.hidden = false;
+  const checkedCount = fields.filter(fld => afSelected.get(fld.id) ?? fld.checked).length;
+  const filledCount = fields.filter(fld => (afStatus.get(fld.id) || fld.status) === 'filled').length;
+  $('#afCount').textContent = `${checkedCount}/${fields.length} selected`;
+  $('#afAll').checked = checkedCount === fields.length;
+  $('#afAll').indeterminate = checkedCount > 0 && checkedCount < fields.length;
+  bar.hidden = !filledCount;
+  $('#afBarFill').style.width = `${Math.round((filledCount / fields.length) * 100)}%`;
+
+  $('#afFields').innerHTML = fields.map(fld => {
+    const on = afSelected.get(fld.id) ?? fld.checked;
+    const st = afStatus.get(fld.id) || fld.status || 'ready';
+    const badge = st === 'filled' ? '✓ Filled' : st === 'review' ? '⚠ Review' : 'Ready';
+    const typeTag = CTRL_LABEL[fld.controlType] || '';
+    return `<div class="af-row" data-fid="${esc(fld.id)}" data-frame="${fld.frameId ?? 0}">
+      <input type="checkbox" class="af-box" ${on ? 'checked' : ''} aria-label="Fill ${esc(fld.label)}">
+      <div class="af-info" title="Click to highlight this field on the page">
+        <div class="af-top"><span class="af-lbl">${esc(fld.label)}</span>${typeTag ? `<span class="af-type">${typeTag}</span>` : ''}</div>
+        <div class="af-val">${esc(fld.proposedValue || fld.currentValue || '')}</div>
+      </div>
+      <span class="af-st ${st}">${badge}</span>
+    </div>`;
+  }).join('');
+}
+
 function renderForm() {
-  const f = formScan || { kind: 'none', actions: [] };
+  const f = formScan || { kind: 'none', actions: [], fields: [] };
   const [title, hint, btn] = KIND[f.kind] || KIND.none;
   $('#formKind').className = 'form-kind ' + f.kind;
   $('#formKindText').textContent = title + (f.kind === 'application' && f.empty ? ` · ${f.empty} empty field${f.empty === 1 ? '' : 's'}` : '');
   $('#formHost').textContent = f.host || '';
   $('#formHint').textContent = f.kind === 'signin' ? (f.account ? `Uses your saved login (${f.account.email || 'email'}).` : 'No saved login for this site yet — fills your email only.') : hint;
-  const b = $('#autofillBtn'); b.lastChild.textContent = ' ' + btn; b.disabled = f.kind === 'none';
+  renderFieldChecklist();
+  const b = $('#autofillBtn');
+  const fields = f.fields || [];
+  const selCount = fields.filter(fld => afSelected.get(fld.id) ?? fld.checked).length;
+  b.lastChild.textContent = ' ' + (f.kind === 'application' && fields.length ? `Autofill ${selCount} field${selCount === 1 ? '' : 's'}` : btn);
+  b.disabled = f.kind === 'none' || (fields.length > 0 && selCount === 0);
   const acts = f.actions || [];
   $('#pageActionsWrap').hidden = !acts.length;
   $('#pageActions').innerHTML = acts.slice(0, 6).map((a, i) => `<button class="btn small ${a.primary && i === acts.findIndex(x => x.primary) ? 'primary' : ''}" data-key="${esc(a.key)}" data-frame="${a.frameId}">${esc(a.label)}</button>`).join('');
 }
+
+$('#afAll').addEventListener('change', e => {
+  const on = e.target.checked;
+  for (const fld of (formScan?.fields || [])) afSelected.set(fld.id, on);
+  renderForm();
+});
+$('#afOverwrite').addEventListener('change', () => {
+  if ($('#afOverwrite').checked) {
+    for (const fld of (formScan?.fields || [])) afSelected.set(fld.id, true);
+    renderForm();
+  }
+});
+$('#afFields').addEventListener('change', e => {
+  const row = e.target.closest('.af-row'); if (!row || !e.target.classList.contains('af-box')) return;
+  afSelected.set(row.dataset.fid, e.target.checked);
+  renderForm();
+});
+$('#afFields').addEventListener('click', e => {
+  const info = e.target.closest('.af-info'); if (!info || !formScan?.tabId) return;
+  const row = info.closest('.af-row');
+  chrome.runtime.sendMessage({ type: 'scroll-to-field', tabId: formScan.tabId, id: row.dataset.fid, frameId: +row.dataset.frame }).catch(() => {});
+});
+
 $('#autofillBtn').addEventListener('click', async () => {
   const t = await activeTab();
   if (!t || !/^https?:/.test(t.url || '')) return toast('Open an application form first');
   if (!S.profile.email) toast('Tip: add your email in Profile so it can be filled', 3000);
   const btn = $('#autofillBtn'); busy(btn, true, 'Filling…');
   const note = $('#autofillStatus');
+  const fields = formScan?.fields || [];
+  const selectedIds = fields.length ? fields.filter(fld => afSelected.get(fld.id) ?? fld.checked).map(fld => fld.id) : null;
+  const overwrite = $('#afOverwrite').checked;
   try {
-    const r = await chrome.runtime.sendMessage({ type: 'autofill', tabId: t.id });
+    const r = await chrome.runtime.sendMessage({ type: 'autofill', tabId: t.id, selectedIds, overwrite });
     if (r?.error) throw new Error(r.error);
+    for (const rf of (r.fields || [])) {
+      if (rf.id) afStatus.set(rf.id, rf.status || 'filled');
+    }
+    const reviewCount = (r.fields || []).filter(rf => rf.status === 'review').length;
     const bits = [];
     if (r.filled) bits.push(`${r.filled} field${r.filled === 1 ? '' : 's'} filled`);
     if (r.passwordFilled) bits.push(r.generated ? 'strong password created and saved below' : 'saved password filled');
     if (r.attached) bits.push('resume attached');
     if (r.photo) bits.push('photo attached');
+    if (reviewCount) bits.push(`${reviewCount} dropdown${reviewCount === 1 ? '' : 's'} need review`);
     let html = esc(bits.length ? bits.join(' · ') : 'Nothing new to fill — the fields already have values') + '.';
     if (r.terms) html += ' <b>Tick the terms/consent checkbox on the page yourself.</b>';
     const prim = r.actions?.find(a => a.primary);
@@ -351,6 +455,7 @@ $('#autofillBtn').addEventListener('click', async () => {
     note.innerHTML = html; note.hidden = false;
   } catch (e) { note.textContent = e.message || 'Can’t access this page'; note.hidden = false; }
   busy(btn, false);
+  renderFieldChecklist();
   refreshForm();
 });
 $('#pageActions').addEventListener('click', async e => {
@@ -729,7 +834,9 @@ chrome.storage.onChanged.addListener((ch, area) => {
   if (area === 'session' && ch.pendingAction?.newValue) { maybePending(); return; }
   if (area === 'local' && ch.applications) { renderTracker(); renderTrackRow(); }
   if (area !== 'local') return;
-  if (ch.profile && JSON.stringify(ch.profile.newValue) !== JSON.stringify(S.profile)) { S.profile = ch.profile.newValue || {}; fillProfileForm(); renderResume(); }
+  if (ch.profile && JSON.stringify(ch.profile.newValue) !== JSON.stringify(S.profile)) { S.profile = ch.profile.newValue || {}; fillProfileForm(); renderResume(); rescore(); }
+  if (ch.profileData) { S.profileData = ch.profileData.newValue || {}; rescore(); }
+  if (ch.tailored) { S.tailored = ch.tailored.newValue || {}; rescore(); }
 });
 
 /* An action requested from the floating card (e.g. "Generate AI insights") */

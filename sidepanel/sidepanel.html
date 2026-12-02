@@ -122,6 +122,14 @@
       <h3>This page <span class="count" id="formHost"></span></h3>
       <div class="form-kind" id="formKind"><span class="kind-dot"></span><span id="formKindText">Looking for a form…</span></div>
       <p class="muted small lead" id="formHint"></p>
+      <div class="af-bar" id="afBar" hidden><i id="afBarFill"></i></div>
+      <div id="afFieldsWrap" class="af-wrap" hidden>
+        <div class="af-head">
+          <label class="af-chk"><input type="checkbox" id="afAll" checked> <span id="afCount">Fields</span></label>
+          <label class="af-chk muted"><input type="checkbox" id="afOverwrite"> Overwrite filled</label>
+        </div>
+        <div id="afFields" class="af-list"></div>
+      </div>
       <button id="autofillBtn" class="btn primary block" data-icon-l="bolt">Autofill this page</button>
       <div id="autofillStatus" class="fill-note" hidden></div>
       <div id="pageActionsWrap" hidden>

@@ -50,11 +50,11 @@ dialog h3{font-size:15px;margin-bottom:6px}
 
 @media (max-width:1000px){.layout{grid-template-columns:1fr}.left{border-right:0}.preview-wrap{padding:12px}}
 @media print{
-  body{height:auto;overflow:visible;background:#fff}
+  html,body{height:auto;overflow:visible;background:#fff;margin:0;padding:0}
   .bar,.left,.page-info,dialog{display:none!important}
   .layout{display:block}
-  .preview-wrap{padding:0;background:#fff;overflow:visible;display:block}
-  .page{box-shadow:none;width:auto!important;min-height:0!important;padding:0!important;border-radius:0}
+  .preview-wrap{padding:0;margin:0;background:#fff;overflow:visible;display:block}
+  .page{box-shadow:none;width:100%!important;min-height:0!important;border-radius:0;margin:0;box-decoration-break:clone;-webkit-box-decoration-break:clone}
   .page .guide{display:none}
   .resume mark{background:none!important;padding:0}
   .resume .entry-head{break-after:avoid}

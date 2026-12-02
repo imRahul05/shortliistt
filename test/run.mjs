@@ -1,7 +1,9 @@
+import assert from 'node:assert/strict';
 import { JOB, RESUME } from './fixtures.mjs';
 import { analyzeJob, matchJob } from '../lib/matcher.js';
-import { parseResumeModel, modelToText, modelSections, renderResumeHTML, addSkills, reorderSkills, prioritizeBullets, templateSummary } from '../lib/resume-model.js';
+import { parseResumeModel, modelToText, modelSections, renderResumeHTML, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary } from '../lib/resume-model.js';
 import { cleanResumeText } from '../lib/resume-parser.js';
+import { sanitizeCompany, fillValues } from '../lib/ai-guide.js';
 const text = cleanResumeText(RESUME);
 const model = parseResumeModel(text);
 console.log('name:', model.name, '| headline:', model.headline, '| contact:', model.contact);
@@ -21,3 +23,25 @@ const m2 = matchJob(jobA, { text: modelToText(model), sections: modelSections(mo
 console.log('AFTER TAILOR', m2.score);
 console.log(templateSummary({ profile: {}, match: m2, jobA, model }));
 console.log(renderResumeHTML(model).slice(0, 600));
+
+// Regression assertions
+assert.equal(sanitizeCompany('Wellfound'), '');
+assert.equal(sanitizeCompany('LinkedIn'), '');
+assert.equal(sanitizeCompany('Greenhouse'), '');
+assert.equal(sanitizeCompany('Acme Payments'), 'Acme Payments');
+assert.equal(analyzeJob({ ...JOB, company: 'Wellfound' }).company, '');
+assert.equal(fillValues({}, { company: 'Wellfound', title: 'Engineer' }).company, '');
+
+// One-click 90+ tailoring simulation (headline + remaining skills + keyword summary)
+const m90 = parseResumeModel(text);
+alignHeadline(m90, jobA);
+assert.ok(m90.headline.startsWith('Senior Backend Engineer'), `Expected aligned headline, got: ${m90.headline}`);
+const initial = matchJob(jobA, { text: modelToText(m90), sections: modelSections(m90), profile: {} });
+const toAdd = initial.skills.filter(s => !s.generic && s.status !== 'matched').map(s => s.name);
+addSkills(m90, toAdd);
+const afterSkills = matchJob(jobA, { text: modelToText(m90), sections: modelSections(m90), profile: {} });
+setSummary(m90, templateSummary({ profile: {}, match: afterSkills, jobA, model: m90, keywords: afterSkills.keywords.filter(k => !k.found) }));
+const finalMatch = matchJob(jobA, { text: modelToText(m90), sections: modelSections(m90), profile: {} });
+console.log('ONE-CLICK 90+ SCORE', finalMatch.score);
+assert.ok(finalMatch.score >= 90, `Expected >= 90 after one-click tailor, got ${finalMatch.score}`);
+console.log('ALL ASSERTIONS PASSED');

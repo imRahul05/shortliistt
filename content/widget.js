@@ -24,6 +24,10 @@
 
   let alive = true, lastUrl = '', lastHash = '', settleUntil = 0, timer = null, state = null;
   let settings = { widget: true, widgetPos: 'br' };
+  let userMin = sessionStorage.getItem('shortlist-min') === '1';
+  let panelOpen = false;
+  let expandedWhileOpen = false;
+  const isMinimized = () => userMin || (panelOpen && !expandedWhileOpen);
   const dismissed = new Set();
 
   const send = msg => new Promise(res => {
@@ -51,12 +55,13 @@
     *{box-sizing:border-box;margin:0}
     .wrap{font:13px/1.4 "Shortlist Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--fg);-webkit-font-smoothing:antialiased;animation:in .28s cubic-bezier(.2,.8,.2,1)}
     @keyframes in{from{opacity:0;transform:translateY(8px) scale(.98)}}
-    .card{width:292px;background:var(--bg);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);overflow:hidden}
+    .card{width:292px;background:var(--bg);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);overflow:hidden;animation:pop .22s cubic-bezier(.22,1,.36,1)}
+    @keyframes pop{from{opacity:0;transform:scale(.95) translateY(4px)}to{opacity:1;transform:none}}
     .head{display:flex;align-items:center;gap:8px;padding:10px 10px 0 14px}
     .mark{width:18px;height:18px;border-radius:5px;background:var(--fg);display:grid;place-items:center}
     .mark svg{width:11px;height:11px;stroke:var(--bg)}
     .brand{font-weight:600;font-size:12.5px;letter-spacing:-.01em;flex:1}
-    .ib{all:unset;cursor:pointer;width:24px;height:24px;display:grid;place-items:center;border-radius:6px;color:var(--mut)}
+    .ib{all:unset;cursor:pointer;width:24px;height:24px;display:grid;place-items:center;border-radius:6px;color:var(--mut);transition:background .15s,color .15s}
     .ib:hover{background:var(--soft);color:var(--fg)}
     .ib svg{width:14px;height:14px}
     .body{padding:10px 14px 14px}
@@ -72,10 +77,13 @@
     .row b{color:var(--fg);font-weight:600;font-variant-numeric:tabular-nums}
     .tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
     .tag{font-size:11.5px;font-weight:500;padding:2px 7px;border-radius:6px;background:var(--badbg);color:var(--bad)}
-    .btn{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;width:100%;margin-top:12px;height:32px;border-radius:8px;background:var(--fg);color:var(--bg);font-weight:600;font-size:12.5px}
+    .btn{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;width:100%;margin-top:12px;height:32px;border-radius:8px;background:var(--fg);color:var(--bg);font-weight:600;font-size:12.5px;transition:opacity .15s,transform .12s}
     .btn:hover{opacity:.88}
+    .btn:active{transform:scale(.98)}
     .btn svg{width:13px;height:13px}
-    .pill{all:unset;cursor:pointer;display:flex;align-items:center;gap:7px;padding:7px 12px 7px 8px;background:var(--bg);border:1px solid var(--line);border-radius:99px;box-shadow:var(--shadow);font-weight:600;font-variant-numeric:tabular-nums}
+    .pill{all:unset;cursor:pointer;display:flex;align-items:center;gap:7px;padding:7px 12px 7px 8px;background:var(--bg);border:1px solid var(--line);border-radius:99px;box-shadow:var(--shadow);font-weight:600;font-variant-numeric:tabular-nums;animation:pop .2s cubic-bezier(.22,1,.36,1);transition:transform .15s,box-shadow .15s}
+    .pill:hover{transform:translateY(-1px);box-shadow:0 4px 16px rgba(0,0,0,.14)}
+    @media (prefers-reduced-motion:reduce){.card,.pill,.wrap{animation:none!important}}
     .pill .mark{width:20px;height:20px;border-radius:99px}
     .dot{width:7px;height:7px;border-radius:99px}
     .muted{color:var(--mut)}
@@ -125,13 +133,22 @@
   function mount() { if (!host.isConnected) document.documentElement.appendChild(host); place(); }
   function hide() { host.remove(); state = null; }
 
+  function rerenderCurrent() {
+    if (state && lastJob) render(state, lastJob);
+    else if (form && !lastHash) renderForm();
+  }
+
   function render(r, job) {
     if (!settings.widget || dismissed.has(location.href)) return hide();
     mount();
-    const minimized = sessionStorage.getItem('shortlist-min') === '1';
+    const minimized = isMinimized();
     if (r.state === 'noresume') {
       state = r;
-      W.innerHTML = `<div class="card"><div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span><button class="ib" data-a="x" title="Hide">${ICON.x}</button></div>
+      if (minimized) {
+        W.innerHTML = `<button class="pill" data-a="expand" title="Shortlist — Add resume"><span class="mark">${ICON.mark}</span>Shortlist</button>`;
+        return;
+      }
+      W.innerHTML = `<div class="card"><div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span><button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide">${ICON.x}</button></div>
         <div class="body"><div class="job">${esc(job.title)}</div><div class="sub">Job detected${job.company ? ' · ' + esc(job.company) : ''}</div>
         <p class="muted" style="margin-top:8px;font-size:12px">Add your resume once to see how well you match every job you open.</p>
         <button class="btn" data-a="open">Add resume ${ICON.arrow}</button></div></div>`;
@@ -166,8 +183,8 @@
     if (!a) return;
     if (el.tagName === 'A') e.preventDefault();
     if (a === 'x') { dismissed.add(location.href); hide(); }
-    if (a === 'min') { sessionStorage.setItem('shortlist-min', '1'); render(state, lastJob); }
-    if (a === 'expand') { sessionStorage.removeItem('shortlist-min'); render(state, lastJob); }
+    if (a === 'min') { userMin = true; expandedWhileOpen = false; sessionStorage.setItem('shortlist-min', '1'); rerenderCurrent(); }
+    if (a === 'expand') { userMin = false; sessionStorage.removeItem('shortlist-min'); if (panelOpen) expandedWhileOpen = true; rerenderCurrent(); }
     if (a === 'open') send({ type: 'open-panel' });
     if (a === 'ai') runAI();
     if (a === 'applied' && lastJob) {
@@ -209,6 +226,10 @@
   function renderForm() {
     if (!form || lastHash || !settings.widget || dismissed.has(location.href)) return;
     mount();
+    if (isMinimized()) {
+      W.innerHTML = `<button class="pill" data-a="expand" title="Shortlist — ${esc(KIND_TEXT[form.kind] || 'Autofill')}"><span class="mark">${ICON.mark}</span>Autofill</button>`;
+      return;
+    }
     const prim = form.actions.filter(x => x.primary).slice(0, 2);
     const sec = form.actions.filter(x => !x.primary && x.label.length < 22).slice(0, 1);
     const fillLabel = form.kind === 'signin' ? 'Fill login' : 'Autofill';
@@ -216,7 +237,7 @@
       : form.kind === 'signin' ? (form.account ? `Saved login: ${esc(form.account.email || 'available')}` : 'No saved login for this site yet.')
       : `${form.empty} empty field${form.empty === 1 ? '' : 's'}${form.files ? ' · resume upload' : ''}`;
     W.innerHTML = `<div class="card">
-      <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span><button class="ib" data-a="x" title="Hide on this page">${ICON.x}</button></div>
+      <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span><button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide on this page">${ICON.x}</button></div>
       <div class="body">
         <div class="job">${KIND_TEXT[form.kind]}</div>
         <div class="sub">${esc(form.host)}</div>
@@ -324,17 +345,33 @@
   const schedule = ms => { clearTimeout(timer); timer = setTimeout(run, ms); };
 
   const theme = () => { if (settings.theme === 'light' || settings.theme === 'dark') host.dataset.theme = settings.theme; else delete host.dataset.theme; };
-  chrome.storage.local.get('settings', ({ settings: s }) => { settings = { ...settings, ...(s || {}) }; theme(); schedule(700); });
+  chrome.storage.local.get('settings', async ({ settings: s }) => {
+    settings = { ...settings, ...(s || {}) };
+    theme();
+    const ps = await send({ type: 'get-panel-state' });
+    if (ps && typeof ps.open === 'boolean') panelOpen = ps.open;
+    schedule(700);
+  });
   setInterval(() => { if (alive && location.href !== lastUrl) { formSig = ''; formNote = ''; schedule(500); } }, 700);
   new MutationObserver(() => { if (Date.now() < settleUntil) schedule(900); else if (form || !lastHash) scheduleForm(1500); setTimeout(checkConfirmation, 600); }).observe(document.documentElement, { childList: true, subtree: true });
-  // A job detected inside an iframe of this page.
+  // A job detected inside an iframe of this page, or side panel open/close notifications.
   chrome.runtime.onMessage.addListener(msg => {
-    if (msg?.type !== 'render' || !alive || lastHash) return;
+    if (!alive) return;
+    if (msg?.type === 'panel-state') {
+      const next = !!msg.open;
+      if (next !== panelOpen) {
+        panelOpen = next;
+        expandedWhileOpen = false;
+        rerenderCurrent();
+      }
+      return;
+    }
+    if (msg?.type !== 'render' || lastHash) return;
     lastJob = msg.job; frameCard = true; render(msg.result, msg.job);
   });
   chrome.storage.onChanged.addListener((ch, area) => {
     if (area !== 'local' || !alive) return;
     if (ch.settings) { settings = { ...settings, ...(ch.settings.newValue || {}) }; theme(); if (!settings.widget) hide(); else place(); }
-    if (ch.resume || ch.profile || ch.settings) { lastHash = ''; schedule(300); }
+    if (ch.resume || ch.profile || ch.profileData || ch.tailored || ch.settings) { lastHash = ''; schedule(300); }
   });
 })();

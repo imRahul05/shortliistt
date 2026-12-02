@@ -1,6 +1,7 @@
 // Service worker: scores jobs detected by the content script, sets the toolbar badge, opens the side panel.
 import { analyzeJob, matchJob, effectiveProfile, isOwnContent } from './lib/matcher.js';
-import { scanForm, autofillPage, clickAction, generatePassword } from './lib/autofill.js';
+import { modelToText, modelSections } from './lib/resume-model.js';
+import { scanForm, autofillPage, clickAction, scrollToField, generatePassword } from './lib/autofill.js';
 import { upsertApp, getApps, appKey, dueFollowUps, daysAgo } from './lib/tracker.js';
 
 const setup = () => {
@@ -10,9 +11,45 @@ const setup = () => {
 chrome.runtime.onInstalled.addListener(setup);
 chrome.runtime.onStartup.addListener(setup);
 
+/* ---------------- Side panel lifecycle tracking (per window) ---------------- */
+const panelPorts = new Map(); // windowId -> Set<Port>
+function broadcastPanelState(windowId, open) {
+  if (windowId == null) return;
+  chrome.tabs.query({ windowId }).then(tabs => {
+    for (const t of tabs) {
+      if (t.id != null) chrome.tabs.sendMessage(t.id, { type: 'panel-state', open }, { frameId: 0 }).catch(() => {});
+    }
+  }).catch(() => {});
+}
+chrome.runtime.onConnect.addListener(port => {
+  if (!port.name?.startsWith('sidepanel:')) return;
+  const windowId = Number(port.name.slice('sidepanel:'.length));
+  if (!Number.isFinite(windowId)) return;
+  let set = panelPorts.get(windowId);
+  const wasOpen = !!(set && set.size > 0);
+  if (!set) { set = new Set(); panelPorts.set(windowId, set); }
+  set.add(port);
+  if (!wasOpen) broadcastPanelState(windowId, true);
+  port.onDisconnect.addListener(() => {
+    const s = panelPorts.get(windowId);
+    if (!s) return;
+    s.delete(port);
+    if (s.size === 0) {
+      panelPorts.delete(windowId);
+      broadcastPanelState(windowId, false);
+    }
+  });
+});
+chrome.tabs.onAttached.addListener((tabId, info) => {
+  chrome.tabs.sendMessage(tabId, { type: 'panel-state', open: panelPorts.has(info.newWindowId) }, { frameId: 0 }).catch(() => {});
+});
+chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+  chrome.tabs.sendMessage(tabId, { type: 'panel-state', open: panelPorts.has(windowId) }, { frameId: 0 }).catch(() => {});
+});
+
 let cache = null;
 async function data() {
-  cache ||= await chrome.storage.local.get(['resume', 'profile', 'settings', 'profileData']);
+  cache ||= await chrome.storage.local.get(['resume', 'profile', 'settings', 'profileData', 'tailored']);
   return cache;
 }
 chrome.storage.onChanged.addListener((_, area) => { if (area === 'local') cache = null; });
@@ -65,24 +102,29 @@ async function setBadge(tabId, score) {
 
 /* ---------------- Forms: scan, autofill (with account creation), click page buttons ---------------- */
 const RANK = { signup: 3, signin: 2, application: 1, none: 0 };
-async function scanTab(tabId) {
-  const res = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: scanForm }).catch(() => []);
-  const frames = res.filter(r => r.result).map(r => ({ ...r.result, frameId: r.frameId }));
-  frames.sort((a, b) => RANK[b.kind] - RANK[a.kind] || b.empty - a.empty);
-  const best = frames[0] || { kind: 'none', actions: [], host: '' };
-  const actions = frames.flatMap(f => f.actions.map(a => ({ ...a, frameId: f.frameId })));
-  const { accounts = {} } = await chrome.storage.local.get('accounts');
-  const acc = accounts[best.host];
-  return { ...best, actions, terms: frames.some(f => f.terms), account: acc ? { email: acc.email, at: acc.at } : null };
-}
-
-async function autofillTab(tabId) {
-  const scan = await scanTab(tabId);
+async function mergedAutofillProfile() {
   const { profile: base = {}, resume, accounts = {}, profileData = {}, photo } = await chrome.storage.local.get(['profile', 'resume', 'accounts', 'profileData', 'photo']);
-  // Imported structured data (LinkedIn/GitHub) fills in education and current role for application forms.
   const edu = [...(profileData.education || [])].sort((a, b) => String(b.end || '9999').localeCompare(String(a.end || '9999')))[0] || {};
   const cur = (profileData.work || []).find(w => !w.end) || {};
   const profile = { currentCompany: cur.company, targetTitle: cur.title, ...Object.fromEntries(Object.entries(base).filter(([, v]) => v)), school: edu.school || '', degree: edu.degree || '', field: edu.field || '', gradYear: (String(edu.end || '').match(/\d{4}/) || [''])[0] };
+  return { profile, resume, accounts, photo };
+}
+async function scanTab(tabId) {
+  const { profile, resume, accounts, photo } = await mergedAutofillProfile();
+  const scanOpts = { hasResume: !!resume?.fileData, resumeName: resume?.fileName || '', hasPhoto: !!photo?.dataURL, photoName: photo?.name || '', hasPassword: true };
+  const res = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: scanForm, args: [profile, scanOpts] }).catch(() => []);
+  const frames = res.filter(r => r.result).map(r => ({ ...r.result, frameId: r.frameId }));
+  frames.sort((a, b) => RANK[b.kind] - RANK[a.kind] || b.empty - a.empty);
+  const best = frames[0] || { kind: 'none', actions: [], fields: [], host: '' };
+  const actions = frames.flatMap(f => (f.actions || []).map(a => ({ ...a, frameId: f.frameId })));
+  const fields = frames.flatMap(f => (f.fields || []).map(fld => ({ ...fld, frameId: f.frameId })));
+  const acc = accounts[best.host];
+  return { ...best, actions, fields, terms: frames.some(f => f.terms), account: acc ? { email: acc.email, at: acc.at } : null };
+}
+
+async function autofillTab(tabId, opts = {}) {
+  const scan = await scanTab(tabId);
+  const { profile, resume, accounts, photo } = await mergedAutofillProfile();
   let password = null, generated = false;
   if (scan.kind === 'signup' && scan.host) {
     const existing = accounts[scan.host];
@@ -92,8 +134,21 @@ async function autofillTab(tabId) {
     await chrome.storage.local.set({ accounts });
   } else if (scan.kind === 'signin') password = accounts[scan.host]?.password || null;
   const file = resume?.fileData ? { dataURL: resume.fileData, name: resume.fileName } : null;
-  const res = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: autofillPage, args: [profile, file, { password, photo: photo?.dataURL ? photo : null }] }).catch(e => { throw new Error('Can’t access this page: ' + e.message); });
-  const t = res.reduce((a, r) => ({ photo: (a.photo || 0) + (r.result?.photoAttached || 0), filled: a.filled + (r.result?.filled || 0), attached: a.attached + (r.result?.attached || 0), passwordFilled: a.passwordFilled + (r.result?.passwordFilled || 0), terms: a.terms + (r.result?.terms || 0) }), { filled: 0, attached: 0, passwordFilled: 0, terms: 0 });
+  const fillOpts = {
+    password,
+    photo: photo?.dataURL ? photo : null,
+    selectedIds: Array.isArray(opts.selectedIds) ? opts.selectedIds : null,
+    overwrite: !!opts.overwrite,
+  };
+  const res = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: autofillPage, args: [profile, file, fillOpts] }).catch(e => { throw new Error('Can’t access this page: ' + e.message); });
+  const t = res.reduce((a, r) => ({
+    photo: (a.photo || 0) + (r.result?.photoAttached || 0),
+    filled: a.filled + (r.result?.filled || 0),
+    attached: a.attached + (r.result?.attached || 0),
+    passwordFilled: a.passwordFilled + (r.result?.passwordFilled || 0),
+    terms: a.terms + (r.result?.terms || 0),
+    fields: a.fields.concat((r.result?.fields || []).map(f => ({ ...f, frameId: r.frameId }))),
+  }), { filled: 0, attached: 0, passwordFilled: 0, terms: 0, fields: [] });
   return { ...t, kind: scan.kind, host: scan.host, generated, usedSaved: scan.kind === 'signin' && !!password, noEmail: !profile.email, actions: scan.actions };
 }
 
@@ -101,13 +156,23 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const tabId = sender.tab?.id;
   const formTab = msg?.tabId ?? tabId;
   if (msg?.type === 'form-scan' && formTab != null) { scanTab(formTab).then(reply, e => reply({ kind: 'none', error: e.message })); return true; }
-  if (msg?.type === 'autofill' && formTab != null) { autofillTab(formTab).then(reply, e => reply({ error: e.message })); return true; }
+  if (msg?.type === 'autofill' && formTab != null) { autofillTab(formTab, { selectedIds: msg.selectedIds, overwrite: msg.overwrite }).then(reply, e => reply({ error: e.message })); return true; }
   if (msg?.type === 'page-action' && formTab != null) {
     chrome.scripting.executeScript({ target: { tabId: formTab, frameIds: [msg.frameId ?? 0] }, func: clickAction, args: [msg.key] })
       .then(r => reply({ ok: !!r?.[0]?.result }), e => reply({ ok: false, error: e.message }));
     return true;
   }
+  if (msg?.type === 'scroll-to-field' && formTab != null && msg.id) {
+    chrome.scripting.executeScript({ target: { tabId: formTab, frameIds: [msg.frameId ?? 0] }, func: scrollToField, args: [msg.id] })
+      .then(r => reply({ ok: !!r?.[0]?.result }), e => reply({ ok: false, error: e.message }));
+    return true;
+  }
 
+
+  if (msg?.type === 'get-panel-state') {
+    reply({ open: sender.tab?.windowId != null && panelPorts.has(sender.tab.windowId) });
+    return;
+  }
 
   if (msg?.type === 'open-panel-with' && tabId != null) {
     chrome.storage.session.set({ pendingAction: msg.action });
@@ -141,7 +206,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 
   if (msg?.type === 'match' && msg.job) {
     (async () => {
-      const { resume, profile = {}, profileData = {} } = await data();
+      const { resume, profile = {}, profileData = {}, tailored = {} } = await data();
       // Never score the user's own resume, portfolio or profile pages as a job.
       const own = isOwnContent(msg.job, resume?.text, profile);
       if (own) { if (tabId != null) await setBadge(tabId, null); return reply({ state: 'not-job', reason: own }); }
@@ -152,7 +217,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         if (sender.frameId && tabId != null) chrome.tabs.sendMessage(tabId, { type: 'render', result: { state: 'noresume' }, job: msg.job }, { frameId: 0 }).catch(() => {});
         return reply({ state: 'noresume' });
       }
-      const m = matchJob(analyzeJob(msg.job), { text: resume.text, sections: resume.sections, profile: effectiveProfile(resume, profile, profileData) });
+      const savedTailored = msg.job?.url ? tailored[msg.job.url] : null;
+      const resumeDoc = savedTailored
+        ? { text: modelToText(savedTailored), sections: modelSections(savedTailored), profile: effectiveProfile(resume, profile, profileData) }
+        : { text: resume.text, sections: resume.sections, profile: effectiveProfile(resume, profile, profileData) };
+      const m = matchJob(analyzeJob(msg.job), resumeDoc);
       if (tabId != null) await setBadge(tabId, m.score);
       const sum = summarize(msg.job, m);
       // Job found inside an iframe (e.g. an embedded Greenhouse board): show the card in the top frame.
