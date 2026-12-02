@@ -2,7 +2,7 @@ import { getState, save } from '../lib/storage.js';
 import { analyzeJob, matchJob, findSkillOccurrences, effectiveProfile, candidateSkills } from '../lib/matcher.js';
 import { stripRich } from '../lib/resume-parser.js';
 import { tokenize, stem } from '../lib/text.js';
-import { parseResumeModel, modelToText, modelSections, renderResumeHTML, RESUME_CSS, RESUME_FONTS, buildHighlighter, reorderSkills, addSkills, alignHeadline, prioritizeBullets, templateSummary, setSummary, newSection, inline, listBullets, setBullet, removeBullets, weakestBullets, sameFacts, bulletRelevance, missingFromResume, addEntry, entryForRole } from '../lib/resume-model.js';
+import { parseResumeModel, modelToText, modelSections, renderResumeHTML, RESUME_CSS, RESUME_FONTS, buildHighlighter, reorderSkills, addSkills, alignHeadline, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, newSection, inline, listBullets, setBullet, removeBullets, weakestBullets, sameFacts, bulletRelevance, missingFromResume, addEntry, entryForRole } from '../lib/resume-model.js';
 import { modelToDocx, letterToDocx } from '../lib/docx.js';
 import { templateLetter, defaultLetterMeta, relevantEntries } from '../lib/letter.js';
 import { aiAvailability, aiSummary, aiBullets, aiCoverLetter, aiWeave, aiCondense, proofreadAvailable, proofreadLines, diffWords } from '../lib/ai.js';
@@ -683,8 +683,7 @@ function setDoc(d) {
 $$('.doc-seg button').forEach(b => b.addEventListener('click', () => setDoc(b.dataset.doc)));
 
 /* ---------------- Export ---------------- */
-const slug = s => (s || '').replace(/[^\w ]/g, '').trim().replace(/\s+/g, '_');
-const fileBase = () => `${slug(model.name) || 'Resume'}${doc === 'letter' ? '_Cover_Letter' : ''}${job?.company ? '_' + slug(job.company) : ''}`;
+const fileBase = () => formatResumeFilename(model, job, S.settings?.resumeNameFmt || 'name_role', { letter: doc === 'letter' });
 
 async function askPages() {
   if (doc !== 'resume' || model.pagesChosen || (model._naturalPages || 1) <= 1) return true;

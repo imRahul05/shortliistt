@@ -420,6 +420,13 @@ function renderForm() {
       ? (f.account ? `Uses your saved login (${f.account.email || 'email'}).` : 'No saved login for this site yet — fills your email only.')
       : hint;
   renderFieldChecklist();
+  const showTailorPrompt = f.kind === 'application' && f.files > 0 && !f.tailoredResume && !!f.canQuickTailor;
+  $('#afTailorPrompt').hidden = !showTailorPrompt && !f._justTailored;
+  if (showTailorPrompt) {
+    $('#afTailorText').textContent = `Customize your resume for ${f.tailorJobTitle || 'this role'} right here for a higher match, or attach your original?`;
+    $('#afQuickTailorBtn').hidden = false;
+    $('#afPreviewResumeBtn').hidden = true;
+  }
   const b = $('#autofillBtn');
   const fields = f.fields || [];
   const selCount = fields.filter(fld => afSelected.get(fld.id) ?? fld.checked).length;
@@ -429,6 +436,31 @@ function renderForm() {
   $('#pageActionsWrap').hidden = !acts.length;
   $('#pageActions').innerHTML = acts.slice(0, 6).map((a, i) => `<button class="btn small ${a.primary && i === acts.findIndex(x => x.primary) ? 'primary' : ''}" data-key="${esc(a.key)}" data-frame="${a.frameId}">${esc(a.label)}</button>`).join('');
 }
+
+$('#afQuickTailorBtn').addEventListener('click', async () => {
+  const t = await activeTab();
+  if (!t) return;
+  const btn = $('#afQuickTailorBtn');
+  busy(btn, true, 'Tailoring…');
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'quick-tailor', tabId: t.id });
+    if (!r?.ok) throw new Error(r?.error || 'Could not tailor resume');
+    $('#afTailorText').textContent = `Tailored ${r.before}% → ${r.after}% (${r.fileName}). Ready to auto-attach!`;
+    btn.hidden = true;
+    $('#afPreviewResumeBtn').hidden = false;
+    if (formScan) formScan._justTailored = true;
+    await refreshForm();
+    $('#afTailorPrompt').hidden = false;
+    toast(`Tailored ${r.before}% → ${r.after}% · ready to attach`, 3200);
+  } catch (e) {
+    toast(e.message || 'Could not tailor resume', 3200);
+  } finally {
+    busy(btn, false);
+  }
+});
+$('#afPreviewResumeBtn').addEventListener('click', () => {
+  chrome.tabs.create({ url: chrome.runtime.getURL('studio/studio.html') });
+});
 
 $('#afAll').addEventListener('change', e => {
   const on = e.target.checked;
@@ -870,6 +902,7 @@ $('#profileForm').addEventListener('input', debounce(async () => {
 $('#setWidget').addEventListener('change', e => { S.settings.widget = e.target.checked; save({ settings: S.settings }); });
 $('#setPos').addEventListener('change', e => { S.settings.widgetPos = e.target.value; save({ settings: S.settings }); });
 $('#setTheme').addEventListener('change', e => { S.settings.theme = e.target.value; save({ settings: S.settings }); });
+$('#setNameFmt').addEventListener('change', e => { S.settings.resumeNameFmt = e.target.value; save({ settings: S.settings }); refreshForm(); });
 $('#setAI').addEventListener('change', e => { S.settings.useAI = e.target.checked; save({ settings: S.settings }); refreshAI(); });
 $('#wipe').addEventListener('click', async () => {
   if (!confirm('Delete your resume, profile, history and tailored resumes from this browser?')) return;
@@ -1025,6 +1058,7 @@ if (location.hash === '#profile') showTab('profile');
 $('#setWidget').checked = S.settings.widget !== false;
 $('#setPos').value = S.settings.widgetPos || 'br';
 $('#setTheme').value = S.settings.theme || 'system';
+$('#setNameFmt').value = S.settings.resumeNameFmt || 'name_role';
 $('#setAI').checked = S.settings.useAI;
 renderHistory();
 await refreshAI();

@@ -127,6 +127,13 @@
       <div class="form-kind" id="formKind"><span class="kind-dot"></span><span id="formKindText">Looking for a form…</span></div>
       <p class="muted small lead" id="formHint"></p>
       <div class="af-bar" id="afBar" hidden><i id="afBarFill"></i></div>
+      <div class="af-tailor" id="afTailorPrompt" hidden>
+        <div class="af-tailor-txt" id="afTailorText">Customize your resume for this role right here for a higher match, or attach your original?</div>
+        <div class="row" style="margin-top:6px">
+          <button class="btn small ai" id="afQuickTailorBtn" data-icon-l="spark">Tailor in background</button>
+          <button class="btn small ghost" id="afPreviewResumeBtn" hidden>Preview</button>
+        </div>
+      </div>
       <div id="afFieldsWrap" class="af-wrap" hidden>
         <div class="af-head">
           <label class="af-chk"><input type="checkbox" id="afAll" checked> <span id="afCount">Fields</span></label>
@@ -286,6 +293,8 @@
         <select id="setPos"><option value="br">Bottom right</option><option value="bl">Bottom left</option><option value="tr">Top right</option><option value="tl">Top left</option></select></label>
       <label class="toggle"><span>Appearance</span>
         <select id="setTheme"><option value="system">Match browser</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+      <label class="toggle"><span>Resume filename</span>
+        <select id="setNameFmt"><option value="name_role">Name + Role</option><option value="name">Name only</option><option value="name_company">Name + Company</option><option value="name_jobid">Name + Job ID</option></select></label>
       <label class="toggle"><span>Use AI features (Chrome built-in, free)</span><input type="checkbox" id="setAI"></label>
       <p id="aiSetup" class="muted small" style="margin:8px 0 0"></p>
       <details class="req-box" id="aiReqBox">

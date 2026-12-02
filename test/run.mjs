@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { JOB, RESUME } from './fixtures.mjs';
 import { analyzeJob, matchJob } from '../lib/matcher.js';
-import { parseResumeModel, modelToText, modelSections, renderResumeHTML, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary } from '../lib/resume-model.js';
+import { parseResumeModel, modelToText, modelSections, renderResumeHTML, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename } from '../lib/resume-model.js';
 import { cleanResumeText } from '../lib/resume-parser.js';
 import { sanitizeCompany, fillValues } from '../lib/ai-guide.js';
 import { md } from '../lib/ui.js';
@@ -51,4 +51,12 @@ const renderedMd = md('* Develop and ship *production-ready software* using *Age
 assert.ok(renderedMd.includes('<b>production-ready software</b>'), `Expected bold span, got: ${renderedMd}`);
 assert.ok(renderedMd.includes('<b>AgentAI copilots</b>'), `Expected bold span, got: ${renderedMd}`);
 assert.ok(!renderedMd.includes('*'), `Unexpected raw asterisk in: ${renderedMd}`);
+
+// Resume filename format assertions (never include "Tailored")
+const sampleJob = { ...JOB, url: 'https://jobs.acme.com/jobs/JR90812' };
+assert.equal(formatResumeFilename(model, sampleJob, 'name'), 'RAHUL_SHARMA');
+assert.equal(formatResumeFilename(model, sampleJob, 'name_role'), 'RAHUL_SHARMA_Senior_Backend_Engineer');
+assert.equal(formatResumeFilename(model, sampleJob, 'name_company'), 'RAHUL_SHARMA_Acme_Payments');
+assert.equal(formatResumeFilename(model, sampleJob, 'name_jobid'), 'RAHUL_SHARMA_JR90812');
+assert.ok(!/tailored/i.test(formatResumeFilename(model, sampleJob, 'name_role')));
 console.log('ALL ASSERTIONS PASSED');

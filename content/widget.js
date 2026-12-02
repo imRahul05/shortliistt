@@ -197,6 +197,8 @@
       confirmNote = ''; render(state, lastJob); renderConfirm();
     }
     if (a === 'fill') runAutofill();
+    if (a === 'tailor-fill') runTailorAndFill();
+    if (a === 'open-studio') send({ type: 'open-studio' });
     if (a === 'goto-signup' && form?.signupAction) runSignupFlow(form.signupAction);
     if (a === 'act') {
       const act = form?.actions?.find(x => x.key === el.dataset.key);
@@ -232,19 +234,24 @@
       return;
     }
     const offerSignup = form.kind === 'signin' && !form.account && !!form.signupAction;
+    const offerTailor = form.kind === 'application' && form.files > 0 && !form.tailoredResume && !!form.canQuickTailor;
     const prim = form.actions.filter(x => x.primary).slice(0, 2);
     const sec = form.actions.filter(x => !x.primary && !x.isSignup && x.label.length < 22).slice(0, 1);
     const fillLabel = form.kind === 'signin' ? (form.account ? 'Fill login' : 'Fill email') : 'Autofill';
     const heading = offerSignup ? 'No saved account yet' : KIND_TEXT[form.kind];
     const sub = offerSignup
       ? `No login saved for this site — click below to open “${esc(form.signupAction.label)}” and autofill your details + a strong password.`
-      : form.kind === 'signup' ? (form.account ? 'Your saved login for this site will be used.' : 'Fills your name and email, plus a strong password saved in Shortlist.')
-      : form.kind === 'signin' ? (form.account ? `Saved login: ${esc(form.account.email || 'available')}` : 'No saved login for this site yet.')
-      : `${form.empty} empty field${form.empty === 1 ? '' : 's'}${form.files ? ' · resume upload' : ''}`;
+      : offerTailor
+        ? `Want to customize your resume for this role right here for a higher match, or attach your original resume?`
+        : form.kind === 'signup' ? (form.account ? 'Your saved login for this site will be used.' : 'Fills your name and email, plus a strong password saved in Shortlist.')
+        : form.kind === 'signin' ? (form.account ? `Saved login: ${esc(form.account.email || 'available')}` : 'No saved login for this site yet.')
+        : `${form.empty} empty field${form.empty === 1 ? '' : 's'}${form.files ? (form.tailoredResume ? ` · tailored resume ready` : ' · resume upload') : ''}`;
     const mainBtns = offerSignup
       ? `<div class="btns"><button class="btn" data-a="goto-signup">${ICON.bolt} Sign up &amp; fill</button><button class="btn ghost" data-a="fill">${fillLabel}</button></div>`
-      : `<div class="btns"><button class="btn" data-a="fill">${ICON.bolt} ${fillLabel}</button>${prim[0] ? `<button class="btn ghost" data-a="act" data-key="${prim[0].key}" title="Clicks this button on the page">${esc(prim[0].label)}</button>` : `<button class="btn ghost" data-a="open">Open Shortlist</button>`}</div>
-        ${prim[1] || sec[0] ? `<div class="btns" style="margin-top:6px">${[prim[1], sec[0]].filter(Boolean).map(x => `<button class="btn ghost" data-a="act" data-key="${x.key}">${esc(x.label)}</button>`).join('')}</div>` : ''}`;
+      : offerTailor
+        ? `<div class="btns"><button class="btn ai" data-a="tailor-fill">${ICON.spark} Tailor &amp; fill</button><button class="btn ghost" data-a="fill">Use original</button></div>`
+        : `<div class="btns"><button class="btn" data-a="fill">${ICON.bolt} ${fillLabel}</button>${prim[0] ? `<button class="btn ghost" data-a="act" data-key="${prim[0].key}" title="Clicks this button on the page">${esc(prim[0].label)}</button>` : `<button class="btn ghost" data-a="open">Open Shortlist</button>`}</div>
+          ${prim[1] || sec[0] ? `<div class="btns" style="margin-top:6px">${[prim[1], sec[0]].filter(Boolean).map(x => `<button class="btn ghost" data-a="act" data-key="${x.key}">${esc(x.label)}</button>`).join('')}</div>` : ''}`;
     W.innerHTML = `<div class="card">
       <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span><button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide on this page">${ICON.x}</button></div>
       <div class="body">
@@ -254,6 +261,16 @@
         ${mainBtns}
         ${formNote ? `<div class="note">${formNote}</div>` : ''}
       </div></div>`;
+  }
+  async function runTailorAndFill() {
+    formNote = '<span class="spin"></span>Tailoring your resume in the background…';
+    renderForm();
+    const t = await send({ type: 'quick-tailor' });
+    if (!t || !t.ok) { formNote = esc(t?.error || 'Could not tailor resume.'); return renderForm(); }
+    if (form) { form.tailoredResume = true; form.canQuickTailor = false; form.resumeName = t.fileName; }
+    formNote = `<span class="spin"></span>Tailored ${t.before}% → ${t.after}% (${esc(t.fileName)}) · filling form…`;
+    renderForm();
+    await runAutofill(`Tailored ${t.before}% → ${t.after}% · <button class="lnk" data-a="open-studio">Preview resume</button><br>`);
   }
   async function runSignupFlow(act) {
     // Remember intent across full-page redirects (e.g. Workday/iCIMS /login -> /register).
@@ -274,16 +291,16 @@
     }
     formSig = ''; scheduleForm(400);
   }
-  async function runAutofill() {
-    formNote = '<span class="spin"></span>Filling…'; renderForm();
+  async function runAutofill(prefixHtml = '') {
+    if (!prefixHtml) { formNote = '<span class="spin"></span>Filling…'; renderForm(); }
     const r = await send({ type: 'autofill' });
-    if (!r || r.error) { formNote = esc(r?.error || 'Couldn’t fill this page.'); return renderForm(); }
+    if (!r || r.error) { formNote = prefixHtml + esc(r?.error || 'Couldn’t fill this page.'); return renderForm(); }
     const bits = [];
     if (r.filled) bits.push(`${r.filled} field${r.filled === 1 ? '' : 's'} filled`);
     if (r.passwordFilled) bits.push(r.generated ? 'strong password created & saved' : 'saved password filled');
-    if (r.attached) bits.push(r.tailoredAttached ? 'tailored resume auto-attached' : 'resume attached');
+    if (r.attached) bits.push(r.tailoredAttached ? `attached ${r.resumeName}` : 'resume attached');
     if (r.photo) bits.push('photo attached');
-    formNote = (bits.length ? bits.join(' · ') : 'Nothing to fill — fields already have values') + '.';
+    formNote = prefixHtml + esc(bits.length ? bits.join(' · ') : 'Nothing to fill — fields already have values') + '.';
     if (r.noEmail) formNote += ' Add your email in Shortlist → Profile.';
     if (r.terms) formNote += ' <b>Tick the terms checkbox yourself.</b>';
     const prim = form?.actions?.find(x => x.primary);
