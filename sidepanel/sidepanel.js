@@ -154,6 +154,8 @@ function setJob(j) {
   job = j;
   jobA = analyzeJob(j);
   $('#aiCard').hidden = true; $('#aiInsights').innerHTML = '';
+  $('#aiFollowup').hidden = true; $('#aiCustomPrompt').value = '';
+  if (aiOn()) $('#aiInsightsBtn').lastChild.textContent = ' Generate AI insights';
   $('#jobTitle').textContent = j.title || 'Untitled role';
   $('#jobMeta').textContent = [j.company, j.location].filter(Boolean).join(' · ') || new URL(j.url, 'https://x').hostname;
   $('#jobSrc').textContent = `via ${j.source || 'page'}`;
@@ -313,16 +315,33 @@ $('#jeApply').addEventListener('click', async () => {
 $('#scanBtn').addEventListener('click', () => scan(true));
 $('#scanBtn2').addEventListener('click', () => scan(true));
 
-async function runInsights() {
-  if (!match) return;
+let insightsRunning = false;
+async function runInsights(customPrompt = '') {
+  if (!match || insightsRunning) return;
   if (!aiOn() && !(await enableAI())) return;
-  const btn = $('#aiInsightsBtn'), out = $('#aiInsights');
-  busy(btn, true, 'Thinking…'); $('#aiCard').hidden = false; out.innerHTML = '<span class="muted">Reading the job and your resume…</span>';
-  try { await aiInsights({ jobA, resumeText: S.resume.text, match, profile: S.profile }, { onChunk: t => (out.innerHTML = md(t)) }); }
-  catch (e) { out.innerHTML = `<p class="muted">AI error: ${esc(e.message)}</p>`; }
-  busy(btn, false);
+  insightsRunning = true;
+  const btn = $('#aiInsightsBtn'), rerunBtn = $('#aiRerunBtn'), out = $('#aiInsights');
+  busy(btn, true, 'Thinking…');
+  if (rerunBtn) busy(rerunBtn, true, 'Thinking…');
+  $('#aiCard').hidden = false;
+  out.innerHTML = '<span class="muted">Reading the job and your resume…</span>';
+  try {
+    const savedTailored = job?.url ? S.tailored?.[job.url] : null;
+    const resumeText = savedTailored ? modelToText(savedTailored) : S.resume.text;
+    await aiInsights({ jobA, resumeText, match, profile: S.profile, userPrompt: customPrompt }, { onChunk: t => (out.innerHTML = md(t)) });
+    $('#aiFollowup').hidden = false;
+  } catch (e) {
+    out.innerHTML = `<p class="muted">AI error: ${esc(e.message)}</p>`;
+  } finally {
+    busy(btn, false);
+    if (rerunBtn) busy(rerunBtn, false);
+    if (!$('#aiFollowup').hidden) btn.lastChild.textContent = ' Regenerate insights';
+    insightsRunning = false;
+  }
 }
-$('#aiInsightsBtn').addEventListener('click', runInsights);
+$('#aiInsightsBtn').addEventListener('click', () => runInsights($('#aiCustomPrompt').value.trim()));
+$('#aiRerunBtn').addEventListener('click', () => runInsights($('#aiCustomPrompt').value.trim()));
+$('#aiCustomPrompt').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runInsights($('#aiCustomPrompt').value.trim()); } });
 
 $('#tailorBtn').addEventListener('click', async () => {
   await save({ currentJob: job });
@@ -445,7 +464,7 @@ $('#autofillBtn').addEventListener('click', async () => {
     const bits = [];
     if (r.filled) bits.push(`${r.filled} field${r.filled === 1 ? '' : 's'} filled`);
     if (r.passwordFilled) bits.push(r.generated ? 'strong password created and saved below' : 'saved password filled');
-    if (r.attached) bits.push('resume attached');
+    if (r.attached) bits.push(r.tailoredAttached ? 'tailored resume auto-attached' : 'resume attached');
     if (r.photo) bits.push('photo attached');
     if (reviewCount) bits.push(`${reviewCount} dropdown${reviewCount === 1 ? '' : 's'} need review`);
     let html = esc(bits.length ? bits.join(' · ') : 'Nothing new to fill — the fields already have values') + '.';

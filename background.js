@@ -1,6 +1,7 @@
 // Service worker: scores jobs detected by the content script, sets the toolbar badge, opens the side panel.
 import { analyzeJob, matchJob, effectiveProfile, isOwnContent } from './lib/matcher.js';
 import { modelToText, modelSections } from './lib/resume-model.js';
+import { modelToDocx } from './lib/docx.js';
 import { scanForm, autofillPage, clickAction, scrollToField, generatePassword } from './lib/autofill.js';
 import { upsertApp, getApps, appKey, dueFollowUps, daysAgo } from './lib/tracker.js';
 
@@ -102,16 +103,54 @@ async function setBadge(tabId, score) {
 
 /* ---------------- Forms: scan, autofill (with account creation), click page buttons ---------------- */
 const RANK = { signup: 3, signin: 2, application: 1, none: 0 };
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+async function blobToDataURL(blob, mime) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return `data:${mime};base64,${btoa(bin)}`;
+}
 async function mergedAutofillProfile() {
-  const { profile: base = {}, resume, accounts = {}, profileData = {}, photo } = await chrome.storage.local.get(['profile', 'resume', 'accounts', 'profileData', 'photo']);
+  const { profile: base = {}, resume, accounts = {}, profileData = {}, photo, tailored = {}, currentJob = null } = await chrome.storage.local.get(['profile', 'resume', 'accounts', 'profileData', 'photo', 'tailored', 'currentJob']);
   const edu = [...(profileData.education || [])].sort((a, b) => String(b.end || '9999').localeCompare(String(a.end || '9999')))[0] || {};
   const cur = (profileData.work || []).find(w => !w.end) || {};
   const profile = { currentCompany: cur.company, targetTitle: cur.title, ...Object.fromEntries(Object.entries(base).filter(([, v]) => v)), school: edu.school || '', degree: edu.degree || '', field: edu.field || '', gradYear: (String(edu.end || '').match(/\d{4}/) || [''])[0] };
-  return { profile, resume, accounts, photo };
+  return { profile, resume, accounts, photo, tailored, currentJob };
+}
+async function resolveResumeForTab(tabId, resume, tailored, currentJob, buildFile = false) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const tj = await tabJob(tabId).catch(() => null);
+  const candidates = [tab?.url, tj?.url, currentJob?.url].filter(Boolean);
+  let matchedModel = null, matchedJob = null;
+  for (const url of candidates) {
+    if (tailored?.[url]) {
+      matchedModel = tailored[url];
+      matchedJob = (tj?.url === url ? tj : currentJob?.url === url ? currentJob : null);
+      break;
+    }
+  }
+  if (matchedModel) {
+    const slug = s => (s || '').replace(/[^\w ]/g, '').trim().replace(/\s+/g, '_');
+    const name = `${slug(matchedModel.name) || 'Resume'}${matchedJob?.company ? '_' + slug(matchedJob.company) : ''}_Tailored.docx`;
+    if (!buildFile) return { name, tailored: true, hasFile: true };
+    const dataURL = await blobToDataURL(modelToDocx(matchedModel), DOCX_MIME);
+    return { dataURL, name, tailored: true, hasFile: true };
+  }
+  if (resume?.fileData) {
+    return { dataURL: buildFile ? resume.fileData : null, name: resume.fileName || 'Resume', tailored: false, hasFile: true };
+  }
+  return { dataURL: null, name: '', tailored: false, hasFile: false };
 }
 async function scanTab(tabId) {
-  const { profile, resume, accounts, photo } = await mergedAutofillProfile();
-  const scanOpts = { hasResume: !!resume?.fileData, resumeName: resume?.fileName || '', hasPhoto: !!photo?.dataURL, photoName: photo?.name || '', hasPassword: true };
+  const { profile, resume, accounts, photo, tailored, currentJob } = await mergedAutofillProfile();
+  const resMeta = await resolveResumeForTab(tabId, resume, tailored, currentJob, false);
+  const scanOpts = {
+    hasResume: resMeta.hasFile,
+    resumeName: resMeta.tailored ? `${resMeta.name} (tailored)` : resMeta.name,
+    hasPhoto: !!photo?.dataURL,
+    photoName: photo?.name || '',
+    hasPassword: true,
+  };
   const res = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: scanForm, args: [profile, scanOpts] }).catch(() => []);
   const frames = res.filter(r => r.result).map(r => ({ ...r.result, frameId: r.frameId }));
   frames.sort((a, b) => RANK[b.kind] - RANK[a.kind] || b.empty - a.empty);
@@ -119,12 +158,12 @@ async function scanTab(tabId) {
   const actions = frames.flatMap(f => (f.actions || []).map(a => ({ ...a, frameId: f.frameId })));
   const fields = frames.flatMap(f => (f.fields || []).map(fld => ({ ...fld, frameId: f.frameId })));
   const acc = accounts[best.host];
-  return { ...best, actions, fields, terms: frames.some(f => f.terms), account: acc ? { email: acc.email, at: acc.at } : null };
+  return { ...best, actions, fields, tailoredResume: resMeta.tailored, terms: frames.some(f => f.terms), account: acc ? { email: acc.email, at: acc.at } : null };
 }
 
 async function autofillTab(tabId, opts = {}) {
   const scan = await scanTab(tabId);
-  const { profile, resume, accounts, photo } = await mergedAutofillProfile();
+  const { profile, resume, accounts, photo, tailored, currentJob } = await mergedAutofillProfile();
   let password = null, generated = false;
   if (scan.kind === 'signup' && scan.host) {
     const existing = accounts[scan.host];
@@ -133,7 +172,8 @@ async function autofillTab(tabId, opts = {}) {
     accounts[scan.host] = { email: profile.email || existing?.email || '', password, at: existing?.at || Date.now() };
     await chrome.storage.local.set({ accounts });
   } else if (scan.kind === 'signin') password = accounts[scan.host]?.password || null;
-  const file = resume?.fileData ? { dataURL: resume.fileData, name: resume.fileName } : null;
+  const resolved = await resolveResumeForTab(tabId, resume, tailored, currentJob, true);
+  const file = resolved.dataURL ? { dataURL: resolved.dataURL, name: resolved.name } : null;
   const fillOpts = {
     password,
     photo: photo?.dataURL ? photo : null,
@@ -149,7 +189,7 @@ async function autofillTab(tabId, opts = {}) {
     terms: a.terms + (r.result?.terms || 0),
     fields: a.fields.concat((r.result?.fields || []).map(f => ({ ...f, frameId: r.frameId }))),
   }), { filled: 0, attached: 0, passwordFilled: 0, terms: 0, fields: [] });
-  return { ...t, kind: scan.kind, host: scan.host, generated, usedSaved: scan.kind === 'signin' && !!password, noEmail: !profile.email, actions: scan.actions };
+  return { ...t, tailoredAttached: !!(t.attached && resolved.tailored), resumeName: resolved.name, kind: scan.kind, host: scan.host, generated, usedSaved: scan.kind === 'signin' && !!password, noEmail: !profile.email, actions: scan.actions };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {

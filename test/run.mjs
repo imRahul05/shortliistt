@@ -4,6 +4,7 @@ import { analyzeJob, matchJob } from '../lib/matcher.js';
 import { parseResumeModel, modelToText, modelSections, renderResumeHTML, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary } from '../lib/resume-model.js';
 import { cleanResumeText } from '../lib/resume-parser.js';
 import { sanitizeCompany, fillValues } from '../lib/ai-guide.js';
+import { md } from '../lib/ui.js';
 const text = cleanResumeText(RESUME);
 const model = parseResumeModel(text);
 console.log('name:', model.name, '| headline:', model.headline, '| contact:', model.contact);
@@ -44,4 +45,10 @@ setSummary(m90, templateSummary({ profile: {}, match: afterSkills, jobA, model: 
 const finalMatch = matchJob(jobA, { text: modelToText(m90), sections: modelSections(m90), profile: {} });
 console.log('ONE-CLICK 90+ SCORE', finalMatch.score);
 assert.ok(finalMatch.score >= 90, `Expected >= 90 after one-click tailor, got ${finalMatch.score}`);
+
+// Markdown renderer regression (Chrome Summarizer single-asterisk emphasis)
+const renderedMd = md('* Develop and ship *production-ready software* using *AgentAI copilots*.');
+assert.ok(renderedMd.includes('<b>production-ready software</b>'), `Expected bold span, got: ${renderedMd}`);
+assert.ok(renderedMd.includes('<b>AgentAI copilots</b>'), `Expected bold span, got: ${renderedMd}`);
+assert.ok(!renderedMd.includes('*'), `Unexpected raw asterisk in: ${renderedMd}`);
 console.log('ALL ASSERTIONS PASSED');

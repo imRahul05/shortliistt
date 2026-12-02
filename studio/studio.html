@@ -46,8 +46,11 @@
             <span class="delta" id="scoreDelta" hidden></span>
             <div class="verdict" id="verdictNow"></div>
           </div>
-          <button class="btn block shine" id="autoBtn" data-icon-l="spark">Tailor resume to 90+</button>
-          <p class="muted small auto-hint" id="autoHint">One click: keeps your exact format, aligns headline, skills, summary &amp; keywords. Undo anytime.</p>
+          <div class="auto-row">
+            <button class="btn block shine" id="autoBtn" data-icon-l="spark">Tailor resume to 90+</button>
+            <button class="btn ghost" id="stopAutoBtn" hidden title="Stop AI polishing and keep improvements made so far">Stop</button>
+          </div>
+          <p class="muted small auto-hint" id="autoHint">One click: keeps your exact format, aligns headline, skills, summary &amp; keywords, and auto-attaches for autofill. Undo anytime.</p>
           <div id="steps" class="steps"></div>
           <div id="aiOut" class="ai-out" hidden></div>
         </div>

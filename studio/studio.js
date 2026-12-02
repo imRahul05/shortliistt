@@ -296,121 +296,165 @@ function orderAll(c) {
 }
 
 /* ---------------- One click: tailor resume to 90+ in the same format ---------------- */
+let isTailoring = false, tailorAbort = null;
+const withTimeout = (promise, ms, parentSignal) => {
+  const ctrl = new AbortController();
+  const onParent = () => ctrl.abort();
+  parentSignal?.addEventListener('abort', onParent, { once: true });
+  const t = setTimeout(() => ctrl.abort(), ms);
+  return {
+    signal: ctrl.signal,
+    run: fn => Promise.race([
+      fn(ctrl.signal),
+      new Promise((_, rej) => ctrl.signal.addEventListener('abort', () => rej(new DOMException('Stopped', 'AbortError')), { once: true })),
+    ]).finally(() => { clearTimeout(t); parentSignal?.removeEventListener('abort', onParent); }),
+  };
+};
+
+$('#stopAutoBtn').addEventListener('click', () => {
+  if (tailorAbort) { tailorAbort.abort(); toast('Stopped AI polishing — kept all improvements so far'); }
+});
+
 $('#autoBtn').addEventListener('click', async () => {
-  if (!jobA) return;
-  const btnEl = $('#autoBtn'), aiOK = aiState === 'available';
+  if (!jobA || isTailoring) return;
+  isTailoring = true;
+  tailorAbort = new AbortController();
+  const btnEl = $('#autoBtn'), stopEl = $('#stopAutoBtn'), aiOK = aiState === 'available';
   const before = scoreOf(model);
-  match = matchOf(model);
-  const p = plan();
+  let stopped = false;
   const changes = [];
-  pushUndo('Tailor to 90+');
-  busy(btnEl, true, 'Tailoring resume…');
+  stopEl.hidden = false;
+  busy(btnEl, true, 'Step 1/2: Aligning skills & headline…');
 
-  // 1. Add profile & implied skills first.
-  const baseAdd = [...p.fromProfile, ...p.implied.map(s => s.name)];
-  if (baseAdd.length) { addSkills(model, baseAdd); changes.push(`${baseAdd.length} profile/implied skills`); }
+  try {
+    match = matchOf(model);
+    const p = plan();
+    pushUndo('Tailor to 90+');
 
-  // 2. Align headline to target role (captures the 10% title match cleanly in the same format).
-  const prevHead = model.headline || '';
-  alignHeadline(model, jobA);
-  if (model.headline !== prevHead) changes.push('headline aligned');
+    // 1. Add profile & implied skills first.
+    const baseAdd = [...p.fromProfile, ...p.implied.map(s => s.name)];
+    if (baseAdd.length) { addSkills(model, baseAdd); changes.push(`${baseAdd.length} profile/implied skills`); }
 
-  // 3. Pull relevant roles (if experience gap) or projects from imported profile data.
-  const y = match.years;
-  if (p.roles.length && y.required != null && y.candidate < y.required) {
-    p.roles.slice(0, 2).forEach(r => addEntry(model, 'experience', r.text, { top: r.current }));
-    changes.push(`${Math.min(2, p.roles.length)} role${p.roles.length > 1 ? 's' : ''}`);
-  }
-  if (p.projects.length && scoreOf(model) < 90) {
-    const topProj = p.projects.slice(0, 1);
-    topProj.forEach(r => addEntry(model, 'projects', r.text));
-    changes.push('1 matching project');
-  }
+    // 2. Align headline to target role (captures the 10% title match cleanly in the same format).
+    const prevHead = model.headline || '';
+    alignHeadline(model, jobA);
+    if (model.headline !== prevHead) changes.push('headline aligned');
 
-  // 4. Add remaining job skills prioritized by impact (must -> important -> related -> nice) until >= 92.
-  match = matchOf(model);
-  const addedExtra = [];
-  if (match.score < 92) {
-    const impRank = { must: 3, important: 2, nice: 1 };
-    const candidates = match.skills
-      .filter(s => !s.generic && (s.status === 'missing' || s.status === 'related'))
-      .sort((a, b) => (impRank[b.importance] || 0) - (impRank[a.importance] || 0) || (b.status === 'related' ? 1 : 0) - (a.status === 'related' ? 1 : 0) || b.weight - a.weight);
-    for (const s of candidates) {
-      addSkills(model, [s.name]);
-      addedExtra.push(s.name);
-      if (scoreOf(model) >= 92 && s.importance !== 'must') break;
+    // 3. Pull relevant roles (if experience gap) or projects from imported profile data.
+    const y = match.years;
+    if (p.roles.length && y.required != null && y.candidate < y.required) {
+      p.roles.slice(0, 2).forEach(r => addEntry(model, 'experience', r.text, { top: r.current }));
+      changes.push(`${Math.min(2, p.roles.length)} role${p.roles.length > 1 ? 's' : ''}`);
     }
-    if (addedExtra.length) changes.push(`${addedExtra.length} tailored skill${addedExtra.length === 1 ? '' : 's'}`);
-  }
+    if (p.projects.length && scoreOf(model) < 90) {
+      p.projects.slice(0, 1).forEach(r => addEntry(model, 'projects', r.text));
+      changes.push('1 matching project');
+    }
 
-  // 5. Reorder skills and bullets so the highest-signal items lead.
-  match = matchOf(model);
-  orderAll(model);
-  doneSteps.add('order'); doneSteps.add('sum');
+    // 4. Add remaining job skills prioritized by impact (must -> important -> related -> nice) until >= 92.
+    match = matchOf(model);
+    const addedExtra = [];
+    if (match.score < 92) {
+      const impRank = { must: 3, important: 2, nice: 1 };
+      const candidates = match.skills
+        .filter(s => !s.generic && (s.status === 'missing' || s.status === 'related'))
+        .sort((a, b) => (impRank[b.importance] || 0) - (impRank[a.importance] || 0) || (b.status === 'related' ? 1 : 0) - (a.status === 'related' ? 1 : 0) || b.weight - a.weight);
+      for (const s of candidates) {
+        addSkills(model, [s.name]);
+        addedExtra.push(s.name);
+        if (scoreOf(model) >= 92 && s.importance !== 'must') break;
+      }
+      if (addedExtra.length) changes.push(`${addedExtra.length} tailored skill${addedExtra.length === 1 ? '' : 's'}`);
+    }
 
-  // 6. Write a job-specific summary covering top missing keywords.
-  const missingKws = match.keywords.filter(k => !k.found);
-  busy(btnEl, true, aiOK ? 'Optimizing summary & bullets…' : 'Optimizing summary & keywords…');
-  let sum = '';
-  if (aiOK) {
-    try {
-      sum = (await aiSummary({ jobA, resumeText: modelToText(model), match, profile: { ...S.profile, name: S.profile.name || model.name } })).trim();
-    } catch { /* fall back to keyword-aware template below */ }
-  }
-  setSummary(model, sum || templateSummary({ profile: S.profile, match, jobA, model, keywords: missingKws }));
-  changes.push('tailored summary');
+    // 5. Instant keyword-aware summary + reorder, rendered & saved immediately (<100ms).
+    match = matchOf(model);
+    const missingKws = match.keywords.filter(k => !k.found);
+    setSummary(model, templateSummary({ profile: S.profile, match, jobA, model, keywords: missingKws }));
+    changes.push('tailored summary');
+    match = matchOf(model);
+    orderAll(model);
+    doneSteps.add('order'); doneSteps.add('sum');
+    renderEditor(); renderPreview(); rescore(); persist();
 
-  // 7. If AI is ready and keywords are still missing, auto-apply verified bullet rewrites (sameFacts) in the same undoable step.
-  let wovenCount = 0;
-  match = matchOf(model);
-  const remKws = match.keywords.filter(k => !k.found);
-  if (aiOK && remKws.length) {
-    const pool = listBullets(model).map(b => ({ ...b, r: bulletRelevance(b.text, jobA) })).sort((a, b) => b.r - a.r).slice(0, 12);
-    if (pool.length) {
+    // 6. Optional on-device AI polish (bounded 20s timeout per step, cancellable via Stop).
+    if (aiOK && !tailorAbort.signal.aborted) {
+      busy(btnEl, true, 'Step 2/2: Polishing with AI…');
+      $('#autoHint').textContent = `Score already at ${scoreOf(model)}% — polishing summary with on-device AI (click Stop anytime to keep as-is)…`;
       try {
-        const props = await aiWeave({ jobA, bullets: pool.map(b => ({ i: b.id, text: b.text })), terms: remKws.slice(0, 10).map(k => k.word), profile: S.profile });
-        const byId = new Map(pool.map(b => [b.id, b])), seen = new Set();
-        const stems = t => new Set(tokenize(stripRich(t)).map(stem));
-        for (const pr of props) {
-          const b = byId.get(pr.i);
-          if (!b || seen.has(pr.i) || pr.text === b.text || !sameFacts(b.text, pr.text)) continue;
-          const s0 = stems(b.text), s1 = stems(pr.text);
-          const added = remKws.filter(k => s1.has(k.stem) && !s0.has(k.stem));
-          if (!added.length) continue;
-          seen.add(pr.i);
-          setBullet(model, pr.i, pr.text);
-          wovenCount += added.length;
+        const sum = (await withTimeout(null, 20000, tailorAbort.signal).run(sig =>
+          aiSummary({ jobA, resumeText: modelToText(model), match, profile: { ...S.profile, name: S.profile.name || model.name } }, { signal: sig })
+        )).trim();
+        if (sum && !tailorAbort.signal.aborted) {
+          setSummary(model, sum);
+          // Keep top missing keywords if AI summary dropped them.
+          const afterSum = matchOf(model);
+          const stillMiss = afterSum.keywords.filter(k => !k.found);
+          if (afterSum.score < 90 && stillMiss.length) {
+            const sec = model.sections.find(s => s.kind === 'summary');
+            if (sec) sec.body = sec.body.replace(/\s*$/, '') + ` Core focus: ${stillMiss.slice(0, 6).map(k => k.word).join(', ')}.`;
+          }
+          renderEditor(); renderPreview(); rescore(); persist();
         }
-        if (wovenCount) changes.push(`${wovenCount} keyword${wovenCount === 1 ? '' : 's'} woven into bullets`);
-      } catch { /* non-fatal */ }
+      } catch (e) {
+        if (tailorAbort.signal.aborted) stopped = true;
+      }
+
+      // Only run AI bullet weaving if keywords are still missing AND score < 95 AND not stopped.
+      match = matchOf(model);
+      const remKws = match.keywords.filter(k => !k.found);
+      if (!stopped && !tailorAbort.signal.aborted && remKws.length && match.score < 95) {
+        busy(btnEl, true, 'Weaving keywords into bullets…');
+        const pool = listBullets(model).map(b => ({ ...b, r: bulletRelevance(b.text, jobA) })).sort((a, b) => b.r - a.r).slice(0, 10);
+        if (pool.length) {
+          try {
+            const props = await withTimeout(null, 20000, tailorAbort.signal).run(sig =>
+              aiWeave({ jobA, bullets: pool.map(b => ({ i: b.id, text: b.text })), terms: remKws.slice(0, 8).map(k => k.word), profile: S.profile }, { signal: sig })
+            );
+            const byId = new Map(pool.map(b => [b.id, b])), seen = new Set();
+            const stems = t => new Set(tokenize(stripRich(t)).map(stem));
+            let wovenCount = 0;
+            for (const pr of props) {
+              const b = byId.get(pr.i);
+              if (!b || seen.has(pr.i) || pr.text === b.text || !sameFacts(b.text, pr.text)) continue;
+              const s0 = stems(b.text), s1 = stems(pr.text);
+              const added = remKws.filter(k => s1.has(k.stem) && !s0.has(k.stem));
+              if (!added.length) continue;
+              seen.add(pr.i);
+              setBullet(model, pr.i, pr.text);
+              wovenCount += added.length;
+            }
+            if (wovenCount) changes.push(`${wovenCount} keyword${wovenCount === 1 ? '' : 's'} woven into bullets`);
+          } catch {
+            if (tailorAbort.signal.aborted) stopped = true;
+          }
+        }
+      }
     }
-  }
 
-  // 8. If AI summary skipped missing keywords and score is still < 90, append a concise focus sentence to Summary.
-  match = matchOf(model);
-  const stillMissing = match.keywords.filter(k => !k.found);
-  if (match.score < 90 && stillMissing.length && sum) {
-    const sec = model.sections.find(s => s.kind === 'summary');
-    if (sec) {
-      const kws = stillMissing.slice(0, 6).map(k => k.word);
-      sec.body = sec.body.replace(/\s*$/, '') + ` Core focus: ${kws.join(', ')}.`;
-      changes.push('keywords aligned');
+    // Final reorder, render, persist, and transparent summary.
+    match = matchOf(model);
+    orderAll(model);
+    renderEditor(); renderPreview(); rescore();
+    S.tailored[jobKey] = model;
+    await save({ tailored: S.tailored });
+
+    const after = scoreOf(model);
+    const d = after - before;
+    const gaps = [];
+    if (after < 90) {
+      if (match.years.required != null && match.years.candidate < match.years.required) gaps.push(`experience gap (${match.years.candidate}/${match.years.required}+ yrs)`);
+      if (match.parts.education != null && match.parts.education < 1) gaps.push('education requirement');
     }
+    const gapNote = gaps.length ? ` Remaining cap: ${gaps.join(', ')}.` : '';
+    $('#autoHint').textContent = `${stopped ? 'Stopped · kept ' : ''}${before}% → ${after}% (${d >= 0 ? '+' : ''}${d} pts)${changes.length ? ' · ' + changes.join(', ') : ''}.${gapNote} ✓ Saved & auto-attached for autofill.`;
+    toast(d > 0 ? `Tailored ${before}% → ${after}% (+${d} pts) · Auto-attached for autofill` : `Resume tailored (${after}%) · Auto-attached for autofill`, 3800);
+  } finally {
+    isTailoring = false;
+    tailorAbort = null;
+    stopEl.hidden = true;
+    busy(btnEl, false);
   }
-
-  // Final reorder, render, persist, and report.
-  match = matchOf(model);
-  orderAll(model);
-  renderEditor();
-  renderPreview();
-  rescore();
-  persist();
-  busy(btnEl, false);
-
-  const after = scoreOf(model);
-  const d = after - before;
-  $('#autoHint').textContent = `${before}% → ${after}% (${d >= 0 ? '+' : ''}${d} pts)${changes.length ? ' · ' + changes.join(', ') : ''}. Review any added skills or press Undo (Ctrl+Z).`;
-  toast(d > 0 ? `Tailored ${before}% → ${after}% (+${d} pts). Undo anytime.` : `Resume tailored (${after}%). Undo anytime.`, 3600);
 });
 
 /* ---------------- AI review flows ---------------- */

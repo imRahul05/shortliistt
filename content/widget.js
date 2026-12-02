@@ -254,7 +254,7 @@
     const bits = [];
     if (r.filled) bits.push(`${r.filled} field${r.filled === 1 ? '' : 's'} filled`);
     if (r.passwordFilled) bits.push(r.generated ? 'strong password created & saved' : 'saved password filled');
-    if (r.attached) bits.push('resume attached');
+    if (r.attached) bits.push(r.tailoredAttached ? 'tailored resume auto-attached' : 'resume attached');
     if (r.photo) bits.push('photo attached');
     formNote = (bits.length ? bits.join(' · ') : 'Nothing to fill — fields already have values') + '.';
     if (r.noEmail) formNote += ' Add your email in Shortlist → Profile.';
@@ -317,12 +317,13 @@
   /* ---------- detection loop ---------- */
   let lastJob = null, aiHtml = '', frameCard = false; // frameCard: the card shows a job found in an embedded frame
   const mdLite = t => {
+    const fmt = x => x.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|[\s([{"'—–-])\*([^*\n]+?)\*(?=[\s.,;:!?)\]}"'—–-]|$)/g, '$1<b>$2</b>');
     let html = '', list = false;
-    for (const l of esc(t.trim()).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').split('\n')) {
+    for (const l of esc(t.trim()).split('\n')) {
       const x = l.trim();
-      if (/^[-*•]\s+/.test(x)) { if (!list) { html += '<ul>'; list = true; } html += `<li>${x.replace(/^[-*•]\s+/, '')}</li>`; continue; }
+      if (/^[-*•]\s+/.test(x)) { if (!list) { html += '<ul>'; list = true; } html += `<li>${fmt(x.replace(/^[-*•]\s+/, ''))}</li>`; continue; }
       if (list) { html += '</ul>'; list = false; }
-      if (x) html += `<p>${x.replace(/^#+\s*/, '')}</p>`;
+      if (x) html += `<p>${fmt(x.replace(/^#+\s*/, ''))}</p>`;
     }
     return html + (list ? '</ul>' : '');
   };
