@@ -121,6 +121,12 @@
     .jr-item.pend{color:var(--mut)}
     .jr-item .ok{color:#10b981;font-weight:700}
     .btn.em{background:#10b981;color:#052e16;font-weight:700;box-shadow:0 2px 10px rgba(16,185,129,.28)}
+    .head-pill{all:unset;cursor:pointer;font-size:11px;font-weight:600;padding:2px 7px;border-radius:99px;font-variant-numeric:tabular-nums;transition:opacity .15s}
+    .head-pill:hover{opacity:.82}
+    .swap-box{margin-top:9px;padding:8px 10px;border-radius:10px;background:var(--aibg);border:1px solid var(--ailine);font-size:11.8px;line-height:1.4;color:var(--aifg)}
+    .swap-box b{font-weight:600}
+    .swap-box .btns{margin-top:7px}
+    .swap-box .btn{height:28px;font-size:11.5px}
     .spin{width:12px;height:12px;border:1.75px solid currentColor;border-right-color:transparent;border-radius:50%;display:inline-block;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:6px}
     @keyframes sp{to{transform:rotate(360deg)}}
   </style><div class="wrap" id="w"></div>`;
@@ -202,9 +208,11 @@
   });
   window.addEventListener('resize', () => { if (host.isConnected && settings.widgetXY) place(); });
 
+  let preferScore = false, dismissTailorSwap = false;
   function rerenderCurrent() {
-    if (state && lastJob) render(state, lastJob);
-    else if (form && !lastHash) renderForm();
+    if (form && !preferScore) renderForm();
+    else if (state && lastJob) render(state, lastJob);
+    else if (form) renderForm();
   }
 
   function findApplyButton() {
@@ -248,8 +256,9 @@
     }
     const missing = r.missing.slice(0, 4);
     pageApplyAct = findApplyButton();
+    const formPill = form ? `<button class="head-pill" data-a="show-form" style="color:var(--good);background:var(--goodbg)" title="Back to application autofill">Autofill</button>` : '';
     W.innerHTML = `<div class="card">
-      <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span>
+      <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span>${formPill}
         <button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide on this page">${ICON.x}</button></div>
       <div class="body">
         <div class="score"><span class="num">${r.score}<small>%</small></span><span class="verdict" style="color:${fg};background:${bg}">${esc(r.verdict)}</span></div>
@@ -274,15 +283,18 @@
     if (a === 'x') { dismissed.add(location.href); hide(); }
     if (a === 'min') { userMin = true; expandedWhileOpen = false; sessionStorage.setItem('shortlist-min', '1'); rerenderCurrent(); }
     if (a === 'expand') { userMin = false; sessionStorage.removeItem('shortlist-min'); if (panelOpen) expandedWhileOpen = true; rerenderCurrent(); }
+    if (a === 'show-score') { preferScore = true; rerenderCurrent(); }
+    if (a === 'show-form') { preferScore = false; rerenderCurrent(); }
     if (a === 'open') send({ type: 'open-panel' });
     if (a === 'ai') runAI();
     if (a === 'apply-now' && pageApplyAct) {
       const act = pageApplyAct;
+      preferScore = false;
       try { sessionStorage.setItem('shortlist-auto-flow', JSON.stringify({ host: location.hostname, at: Date.now() })); } catch {}
       aiHtml = `<span class="spin"></span>Clicking “${esc(act.label)}” — auto-filling next step…`;
       render(state, lastJob);
       await send({ type: 'page-action', key: act.key, frameId: 0, label: `Click ${act.label}` });
-      setTimeout(() => { lastHash = ''; formSig = ''; scheduleForm(500); }, 400);
+      setTimeout(() => { formSig = ''; scheduleForm(350); }, 350);
     }
     if (a === 'applied' && lastJob) {
       const app = await send({ type: 'track', job: lastJob, patch: { status: 'applied' } });
@@ -294,7 +306,9 @@
       confirmNote = ''; render(state, lastJob); renderConfirm();
     }
     if (a === 'fill') runAutofill();
-    if (a === 'tailor-fill') runTailorAndFill();
+    if (a === 'tailor-fill') runTailorAndFill(false);
+    if (a === 'tailor-swap') runTailorAndFill(true);
+    if (a === 'dismiss-tailor') { dismissTailorSwap = true; renderForm(); }
     if (a === 'cl-write') runCoverLetter('');
     if (a === 'cl-rewrite') {
       const inp = root.querySelector('.cl-in');
@@ -305,11 +319,12 @@
     if (a === 'act') {
       const act = form?.actions?.find(x => x.key === el.dataset.key);
       if (!act) return;
+      preferScore = false;
       try { sessionStorage.setItem('shortlist-auto-flow', JSON.stringify({ host: location.hostname, at: Date.now() })); } catch {}
       formNote = `Clicked “${esc(act.label)}” — watching for next step…`;
       renderForm();
       await send({ type: 'page-action', key: act.key, frameId: act.frameId, label: act.label });
-      setTimeout(() => { formSig = ''; scheduleForm(1000); }, 300);
+      setTimeout(() => { formSig = ''; scheduleForm(900); }, 300);
     }
   });
   root.addEventListener('keydown', e => {
@@ -360,12 +375,23 @@
       <button class="btn ai" data-a="cl-write" style="margin-top:7px">${ICON.spark} ${verb}</button>
     </div>`;
   }
+  function renderTailorSwapBox(offerTailor, showProgress) {
+    if (!offerTailor || !showProgress || dismissTailorSwap) return '';
+    const scoreBit = state?.score != null ? ` (${state.score}% match)` : '';
+    return `<div class="swap-box">
+      <div><b>✨ Boost your match${scoreBit}</b> — original resume attached. Tailor &amp; swap in an updated resume for this role right here?</div>
+      <div class="btns">
+        <button class="btn ai" data-a="tailor-swap">${ICON.spark} Tailor &amp; swap</button>
+        <button class="btn ghost" data-a="dismiss-tailor">Keep original</button>
+      </div>
+    </div>`;
+  }
   function renderForm() {
     if (!form || !settings.widget || dismissed.has(location.href)) return;
-    if (lastHash && !(form.coverLetter?.text || form.coverLetter?.file)) return;
     mount();
     if (isMinimized()) {
-      W.innerHTML = `<button class="pill" data-a="expand" title="Shortlist — ${esc(KIND_TEXT[form.kind] || 'Autofill')}"><span class="mark">${ICON.mark}</span>Autofill</button>`;
+      const scoreBit = state?.score != null ? ` · ${state.score}%` : '';
+      W.innerHTML = `<button class="pill" data-a="expand" title="Shortlist — ${esc(KIND_TEXT[form.kind] || 'Autofill')}"><span class="mark">${ICON.mark}</span>Autofill${scoreBit}</button>`;
       return;
     }
     const offerSignup = form.kind === 'signin' && !form.account && !!form.signupAction;
@@ -396,20 +422,29 @@
         : form.kind === 'signup' ? (form.account ? 'Your saved login for this site will be used.' : 'Fills your name and email, plus a strong password saved in Shortlist.')
         : form.kind === 'signin' ? (form.account ? `Saved login: ${esc(form.account.email || 'available')}` : 'No saved login for this site yet.')
         : `${form.empty} empty field${form.empty === 1 ? '' : 's'}${form.files ? (form.tailoredResume ? ` · tailored resume ready` : ' · resume upload') : ''}`;
+    const hasRemaining = showProgress && pct < 100 && fillable.some(f => f.status === 'ready' && !filledSet.has(f.id) && !filledSet.has(f.label));
     const mainBtns = offerSignup
       ? `<div class="btns"><button class="btn" data-a="goto-signup">${ICON.bolt} Sign up &amp; fill</button><button class="btn ghost" data-a="fill">${fillLabel}</button></div>`
       : showProgress && prim[0]
-        ? `<button class="btn em" data-a="act" data-key="${prim[0].key}">${esc(prim[0].label)} ▶</button>`
+        ? (hasRemaining
+          ? `<div class="btns"><button class="btn" data-a="fill">${ICON.bolt} Fill rest</button><button class="btn em" data-a="act" data-key="${prim[0].key}">${esc(prim[0].label)} ▶</button></div>`
+          : `<button class="btn em" data-a="act" data-key="${prim[0].key}">${esc(prim[0].label)} ▶</button>`)
       : offerTailor
-        ? `<div class="btns"><button class="btn ai" data-a="tailor-fill">${ICON.spark} Tailor &amp; fill</button><button class="btn ghost" data-a="fill">Use original</button></div>`
-        : `<div class="btns"><button class="btn" data-a="fill">${ICON.bolt} ${fillLabel}</button>${prim[0] ? `<button class="btn ghost" data-a="act" data-key="${prim[0].key}" title="Clicks this button on the page">${esc(prim[0].label)}</button>` : `<button class="btn ghost" data-a="open">Open Shortlist</button>`}</div>
+        ? `<div class="btns"><button class="btn ai" data-a="tailor-fill">${ICON.spark} Tailor &amp; fill</button><button class="btn ghost" data-a="fill">Use original</button></div>${prim[0] ? `<button class="btn em" data-a="act" data-key="${prim[0].key}" style="margin-top:6px">${esc(prim[0].label)} ▶</button>` : ''}`
+        : `<div class="btns"><button class="btn" data-a="fill">${ICON.bolt} ${fillLabel}</button>${prim[0] ? `<button class="btn em" data-a="act" data-key="${prim[0].key}" title="Clicks this button on the page">${esc(prim[0].label)} ▶</button>` : `<button class="btn ghost" data-a="open">Open Shortlist</button>`}</div>
           ${prim[1] || sec[0] ? `<div class="btns" style="margin-top:6px">${[prim[1], sec[0]].filter(Boolean).map(x => `<button class="btn ghost" data-a="act" data-key="${x.key}">${esc(x.label)}</button>`).join('')}</div>` : ''}`;
+    let scorePill = '';
+    if (state?.score != null) {
+      const [fg, bg] = tone(state.score);
+      scorePill = `<button class="head-pill" data-a="show-score" style="color:${fg};background:${bg}" title="View job match score & AI insights">${state.score}% match</button>`;
+    }
     W.innerHTML = `<div class="card">
-      <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span><button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide on this page">${ICON.x}</button></div>
+      <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span>${scorePill}<button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide on this page">${ICON.x}</button></div>
       <div class="body">
         <div class="job">${esc(heading)}</div>
         <div class="sub">${esc(form.host)}</div>
         ${progressHtml || `<p class="muted" style="margin-top:8px;font-size:12px">${sub}</p>`}
+        ${renderTailorSwapBox(offerTailor, showProgress)}
         ${mainBtns}
         ${renderCoverBox()}
         ${formNote ? `<div class="note">${formNote}</div>` : ''}
@@ -427,15 +462,15 @@
     clState = { loading: false, body: r.body, fileName: r.fileName, textFilled: r.textFilled, fileAttached: r.fileAttached };
     renderForm();
   }
-  async function runTailorAndFill() {
+  async function runTailorAndFill(overwrite = false) {
     formNote = '<span class="spin"></span>Tailoring your resume in the background…';
     renderForm();
     const t = await send({ type: 'quick-tailor' });
     if (!t || !t.ok) { formNote = esc(t?.error || 'Could not tailor resume.'); return renderForm(); }
     if (form) { form.tailoredResume = true; form.canQuickTailor = false; form.resumeName = t.fileName; }
-    formNote = `<span class="spin"></span>Tailored ${t.before}% → ${t.after}% (${esc(t.fileName)}) · filling form…`;
+    formNote = `<span class="spin"></span>Tailored ${t.before}% → ${t.after}% (${esc(t.fileName)}) · ${overwrite ? 'swapping resume…' : 'filling form…'}`;
     renderForm();
-    await runAutofill(`Tailored ${t.before}% → ${t.after}% · <button class="lnk" data-a="open-studio">Preview resume</button><br>`);
+    await runAutofill(`Tailored ${t.before}% → ${t.after}% · <button class="lnk" data-a="open-studio">Preview resume</button><br>`, overwrite);
   }
   async function runSignupFlow(act) {
     // Remember intent across full-page redirects (e.g. Workday/iCIMS /login -> /register).
@@ -456,9 +491,9 @@
     }
     formSig = ''; scheduleForm(400);
   }
-  async function runAutofill(prefixHtml = '') {
+  async function runAutofill(prefixHtml = '', overwrite = false) {
     if (!prefixHtml) { formNote = '<span class="spin"></span>Filling…'; renderForm(); }
-    const r = await send({ type: 'autofill', agreeTerms: true });
+    const r = await send({ type: 'autofill', agreeTerms: true, overwrite });
     if (!r || r.error) { formNote = prefixHtml + esc(r?.error || 'Couldn’t fill this page.'); return renderForm(); }
     formFilledFields = r.fields || [];
     const bits = [];
@@ -480,24 +515,34 @@
     const ctrlText = el => [el.name, el.id, el.placeholder, el.getAttribute('aria-label'), el.closest('label, .field, .form-group, [class*="field"], [class*="upload"], [class*="modal"], [role="dialog"]')?.textContent?.slice(0, 160)].filter(Boolean).join(' ');
     const hasCoverCtrl = [...document.querySelectorAll('textarea, input[type=file]')].some(el => /cover[\s_-]*letter|letter of (interest|motivation)/i.test(ctrlText(el)));
     const hasResumeUpload = [...document.querySelectorAll('input[type=file]')].some(el => /resume|cv|curriculum/i.test(ctrlText(el)));
-    if (onBoard && !hasCoverCtrl) return;
-    if (lastHash && !hasCoverCtrl) return;
+    // On job boards (LinkedIn, Indeed, Naukri…), only surface the form card when an actual application modal (resume upload or cover letter) is open.
+    if (onBoard && !hasCoverCtrl && !hasResumeUpload) {
+      if (form) { form = null; formSig = ''; rerenderCurrent(); }
+      return;
+    }
     const inputs = document.querySelectorAll('input:not([type=hidden]), textarea, select').length;
     const hasKey = document.querySelector('input[type=email], input[type=password], [data-automation-id*="email" i], [data-automation-id*="password" i]');
-    if (!hasKey && !hasCoverCtrl && !hasResumeUpload && inputs < 3) { if (form) { form = null; hide(); } return; }
-    const jobContext = ATS_HOST.test(location.hostname) || JOBISH_URL.test(location.pathname + location.search) || hasCoverCtrl || hasResumeUpload;
+    if (!hasKey && !hasCoverCtrl && !hasResumeUpload && inputs < 3) {
+      if (form) { form = null; formSig = ''; if (state && lastJob) render(state, lastJob); else hide(); }
+      return;
+    }
+    const jobContext = !!lastHash || ATS_HOST.test(location.hostname) || JOBISH_URL.test(location.pathname + location.search) || hasCoverCtrl || hasResumeUpload;
     if (!jobContext) return; // ordinary websites (even those with a generic file-attach button): never trigger
-    if (Date.now() - lastFormScan < 2500) return scheduleForm(2600);
+    if (Date.now() - lastFormScan < 1800) return scheduleForm(1900);
     lastFormScan = Date.now();
     const r = await send({ type: 'form-scan' });
     const hasCL = !!(r?.coverLetter?.text || r?.coverLetter?.file);
-    if (!r || r.kind === 'none' || (lastHash && !hasCL)) { if (form && !lastHash) { form = null; hide(); } return; }
-    // On job boards, only surface the form card when a cover letter field is actually present.
-    if (onBoard && !hasCL) return;
-    const sig = r.kind + '|' + r.actions.map(x => x.label).join(',') + '|' + r.empty + '|' + (r.fields || []).map(f => f.label).join(',') + '|' + (r.signupAction?.label || '') + '|' + (hasCL ? 'cl' : '');
+    if (!r || r.kind === 'none') {
+      if (form) { form = null; formSig = ''; if (state && lastJob) render(state, lastJob); else hide(); }
+      return;
+    }
+    if (onBoard && !hasCL && !r.files) return;
+    const sig = r.kind + '|' + r.actions.map(x => x.label).join(',') + '|' + r.empty + '|' + (r.fields || []).map(f => f.label + ':' + f.status).join(',') + '|' + (r.signupAction?.label || '') + '|' + (hasCL ? 'cl' : '');
     if (sig === formSig) return;
-    formSig = sig; form = r; formFilledFields = null; formNote = '';
-    renderForm();
+    const isNewStep = !form || form.stepName !== r.stepName || (form.fields || []).map(f => f.label).join(',') !== (r.fields || []).map(f => f.label).join(',');
+    formSig = sig; form = r;
+    if (isNewStep) { formFilledFields = null; formNote = ''; preferScore = false; dismissTailorSwap = false; }
+    rerenderCurrent();
     // Notify an open side panel so its Apply checklist auto-updates on multi-step SPA forms.
     send({ type: 'form-changed' });
     // Complete pending "Sign up & fill" or guided "Auto-fill next step" flow automatically on new step/page!
@@ -546,7 +591,7 @@
     if (r?.ok) {
       const a = r.app;
       confirmNote = `<span class="ok" style="color:var(--good);font-weight:600">✓ Marked as applied</span><span class="muted" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc([a.title, a.company].filter(Boolean).join(' · '))}</span><button class="lnk" data-a="undo-applied">Undo</button>`;
-      if (lastHash && state) { state = { ...state, app: { status: 'applied', appliedAt: a.appliedAt } }; render(state, lastJob); }
+      if (lastHash && state) { state = { ...state, app: { status: 'applied', appliedAt: a.appliedAt } }; rerenderCurrent(); }
       if (!lastJob) lastJob = a;
       renderConfirm();
       setTimeout(() => { if (confirmNote) { confirmNote = ''; renderConfirm(); } }, 12000);
@@ -569,18 +614,21 @@
   async function run() {
     if (!alive) return;
     setTimeout(checkConfirmation, 800);
-    if (location.href !== lastUrl) { if (lastUrl) frameCard = false; lastUrl = location.href; lastHash = ''; settleUntil = Date.now() + 15000; }
+    if (location.href !== lastUrl) { if (lastUrl) frameCard = false; lastUrl = location.href; lastHash = ''; form = null; formSig = ''; preferScore = false; dismissTailorSwap = false; settleUntil = Date.now() + 15000; }
     let job;
     try { job = __shortlistExtract({ auto: true }); } catch { return; }
     // No job here (e.g. LinkedIn switched from a job to the feed): remove a job card that is still showing.
-    if (!job?.ok || !job.confident) { if (lastHash || (state && !form && !frameCard)) { lastHash = ''; hide(); send({ type: 'no-job' }); } scheduleForm(400); return; }
+    if (!job?.ok || !job.confident) { if (lastHash || (state && !form && !frameCard)) { lastHash = ''; if (!form) hide(); send({ type: 'no-job' }); } scheduleForm(400); return; }
     const h = hash(job.title + '|' + job.description.slice(0, 3000));
-    if (h === lastHash) return;
-    lastHash = h; lastJob = job; aiHtml = ''; form = null; formSig = '';
+    if (h === lastHash) { scheduleForm(600); return; }
+    lastHash = h; lastJob = job; aiHtml = '';
     const r = await send({ type: 'match', job });
     if (h !== lastHash) return;
-    if (!r || r.state === 'not-job' || r.state === 'error') { hide(); scheduleForm(400); return; }
-    render(r, job);
+    if (!r || r.state === 'not-job' || r.state === 'error') { if (!form) hide(); scheduleForm(400); return; }
+    state = r;
+    rerenderCurrent();
+    // Also scan for an in-page Application Form drawer (e.g. split-pane ATS like Flowmings/Greenhouse/Lever/Ashby).
+    scheduleForm(300);
   }
   const schedule = ms => { clearTimeout(timer); timer = setTimeout(run, ms); };
 
@@ -593,7 +641,11 @@
     schedule(700);
   });
   setInterval(() => { if (alive && location.href !== lastUrl) { formSig = ''; formNote = ''; schedule(500); } }, 700);
-  new MutationObserver(() => { if (Date.now() < settleUntil) schedule(900); else if (form || !lastHash) scheduleForm(1500); setTimeout(checkConfirmation, 600); }).observe(document.documentElement, { childList: true, subtree: true });
+  new MutationObserver(() => {
+    if (Date.now() < settleUntil) schedule(900);
+    if (!NON_JOB_HOST.test(location.hostname)) scheduleForm(900);
+    setTimeout(checkConfirmation, 600);
+  }).observe(document.documentElement, { childList: true, subtree: true });
   // A job detected inside an iframe of this page, or side panel open/close notifications.
   chrome.runtime.onMessage.addListener(msg => {
     if (!alive) return;
