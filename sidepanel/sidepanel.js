@@ -395,8 +395,8 @@ function renderFieldChecklist() {
   }
   const fillableFields = fields.filter(fld => fld.status !== 'missing');
   const checkedCount = fillableFields.filter(fld => afSelected.get(fld.id) ?? fld.checked).length;
-  const filledCount = fillableFields.filter(fld => (afStatus.get(fld.id) || fld.status) === 'filled').length;
-  const pctDone = fillableFields.length ? Math.round((filledCount / fillableFields.length) * 100) : (f.kind !== 'none' ? 100 : 0);
+  const filledCount = fields.filter(fld => (afStatus.get(fld.id) || fld.status) === 'filled').length;
+  const pctDone = fields.length ? Math.round((filledCount / fields.length) * 100) : (f.kind !== 'none' ? 100 : 0);
 
   // Jobright-style top progress header + emerald bar
   head.hidden = false;
@@ -407,12 +407,13 @@ function renderFieldChecklist() {
 
   // Jobright-style visual step timeline (prior completed steps + current step with emerald left guide)
   const prevSteps = (f.steps || []).filter(s => s.label && s.label.toLowerCase() !== (f.stepName || '').toLowerCase());
-  const curStepDone = fillableFields.length > 0 && filledCount === fillableFields.length;
+  const curStepDone = fields.length > 0 && filledCount === fields.length;
   const stepHtml = prevSteps.map(s => `<div class="jr-step"><span class="jr-tick done">✓</span><span>${esc(s.label)}</span></div>`).join('')
     + (f.stepName ? `<div class="jr-step"><span class="jr-tick ${curStepDone ? 'done' : 'pend'}">${curStepDone ? '✓' : '•'}</span><span>${esc(f.stepName)}</span></div>` : '')
-    + (fillableFields.length ? `<div class="jr-sub">${fillableFields.map(fld => {
+    + (fields.length ? `<div class="jr-sub">${fields.map(fld => {
       const done = (afStatus.get(fld.id) || fld.status) === 'filled';
-      return `<div class="jr-sub-item ${done ? 'done' : 'pend'}" data-fid="${esc(fld.id)}" data-frame="${fld.frameId ?? 0}"><span>${esc(fld.label)}</span>${done ? '<span class="mini-ok">✓</span>' : ''}</div>`;
+      const badge = done ? '<span class="mini-ok">✓</span>' : fld.status === 'missing' ? '<span class="muted" style="font-size:10px">Manual</span>' : '';
+      return `<div class="jr-sub-item ${done ? 'done' : 'pend'}" data-fid="${esc(fld.id)}" data-frame="${fld.frameId ?? 0}"><span>${esc(fld.label)}</span>${badge}</div>`;
     }).join('')}</div>` : '');
   tl.hidden = !stepHtml;
   tl.innerHTML = stepHtml;
