@@ -417,17 +417,19 @@ function renderFieldChecklist() {
   tl.hidden = !stepHtml;
   tl.innerHTML = stepHtml;
 
-  // Big emerald next-step CTA (e.g. "Create Account ▶" / "Next ▶") once current step has filled fields
+  // Big emerald next-step CTA (e.g. "Create Account ▶" / "Next ▶" / "Apply Now & Autofill ▶")
   const prim = (f.actions || []).find(a => a.primary);
-  if (prim && (filledCount > 0 || pctDone >= 100)) {
+  const applyStart = f.kind === 'none' && prim && /apply|start/i.test(prim.label);
+  if (prim && (filledCount > 0 || pctDone >= 100 || applyStart)) {
     nextBtn.hidden = false;
-    nextBtn.textContent = `${prim.label} ▶`;
+    nextBtn.textContent = applyStart ? `${prim.label} & Autofill ▶` : `${prim.label} ▶`;
     nextBtn.dataset.key = prim.key;
     nextBtn.dataset.frame = String(prim.frameId ?? 0);
-    nextBtn.dataset.label = prim.label;
+    nextBtn.dataset.label = applyStart ? `Click ${prim.label}` : prim.label;
   } else {
     nextBtn.hidden = true;
   }
+  $('#autofillBtn').hidden = !!applyStart;
 
   if (!fields.length) { wrap.hidden = true; return; }
   wrap.hidden = false;

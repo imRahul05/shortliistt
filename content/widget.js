@@ -207,6 +207,23 @@
     else if (form && !lastHash) renderForm();
   }
 
+  function findApplyButton() {
+    const RE = /^(easy )?apply( now| for this (job|role|position)| manually)?$|^start (your )?application$/i;
+    for (const el of document.querySelectorAll('button, a, [role="button"], input[type="submit"]')) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 10 || r.height < 10) continue;
+      const s = getComputedStyle(el);
+      if (s.visibility === 'hidden' || s.display === 'none') continue;
+      const label = (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').replace(/\s*[→›>]$/, '').trim();
+      if (!label || label.length > 36 || !RE.test(label)) continue;
+      let key = el.getAttribute('data-shortlist-action');
+      if (!key) { key = Math.random().toString(36).slice(2, 10); el.setAttribute('data-shortlist-action', key); }
+      return { key, label };
+    }
+    return null;
+  }
+  let pageApplyAct = null;
+
   function render(r, job) {
     if (!settings.widget || dismissed.has(location.href)) return hide();
     mount();
@@ -230,6 +247,7 @@
       return;
     }
     const missing = r.missing.slice(0, 4);
+    pageApplyAct = findApplyButton();
     W.innerHTML = `<div class="card">
       <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span>
         <button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide on this page">${ICON.x}</button></div>
@@ -240,7 +258,8 @@
         <div class="sub">${esc([r.company, r.yearsLine].filter(Boolean).join(' · '))}</div>
         ${r.mustTotal ? `<div class="row"><span>Must-have skills</span><b>${r.mustHave}/${r.mustTotal}</b></div>` : ''}
         ${missing.length ? `<div class="tags">${missing.map(m => `<span class="tag">${esc(m)}</span>`).join('')}${r.missing.length > 4 ? `<span class="tag" style="background:var(--soft);color:var(--mut)">+${r.missing.length - 4}</span>` : ''}</div>` : `<div class="row"><span>No must-have skills missing</span></div>`}
-        <div class="btns"><button class="btn ai" data-a="ai">${ICON.spark} AI insights</button><button class="btn" data-a="open">Full report ${ICON.arrow}</button></div>
+        ${pageApplyAct ? `<button class="btn em" data-a="apply-now" style="margin-top:10px">${ICON.bolt} ${esc(pageApplyAct.label)} &amp; Autofill ▶</button>` : ''}
+        <div class="btns" style="${pageApplyAct ? 'margin-top:6px' : ''}"><button class="btn ai" data-a="ai">${ICON.spark} AI insights</button><button class="btn" data-a="open">Full report ${ICON.arrow}</button></div>
         <div class="track">${r.app && r.app.status !== 'saved' ? `<span class="ok">✓ ${r.app.status === 'applied' ? `Applied ${r.app.appliedAt ? ago(r.app.appliedAt) : ''}` : esc(STATUS[r.app.status] || r.app.status)}</span><button class="lnk" data-a="open">Update</button>` : `<button class="lnk" data-a="applied">✓ Mark as applied</button><span class="muted">tracks it &amp; reminds you in a week</span>`}</div>
         ${aiHtml ? `<div class="ai-box">${aiHtml}</div>` : ''}
       </div></div>`;
@@ -257,6 +276,14 @@
     if (a === 'expand') { userMin = false; sessionStorage.removeItem('shortlist-min'); if (panelOpen) expandedWhileOpen = true; rerenderCurrent(); }
     if (a === 'open') send({ type: 'open-panel' });
     if (a === 'ai') runAI();
+    if (a === 'apply-now' && pageApplyAct) {
+      const act = pageApplyAct;
+      try { sessionStorage.setItem('shortlist-auto-flow', JSON.stringify({ host: location.hostname, at: Date.now() })); } catch {}
+      aiHtml = `<span class="spin"></span>Clicking “${esc(act.label)}” — auto-filling next step…`;
+      render(state, lastJob);
+      await send({ type: 'page-action', key: act.key, frameId: 0, label: `Click ${act.label}` });
+      setTimeout(() => { lastHash = ''; formSig = ''; scheduleForm(500); }, 400);
+    }
     if (a === 'applied' && lastJob) {
       const app = await send({ type: 'track', job: lastJob, patch: { status: 'applied' } });
       if (app && !app.error) { state = { ...state, app: { status: app.status, appliedAt: app.appliedAt } }; render(state, lastJob); }
