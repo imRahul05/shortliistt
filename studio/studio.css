@@ -50,11 +50,11 @@ dialog h3{font-size:15px;margin-bottom:6px}
 
 @media (max-width:1000px){.layout{grid-template-columns:1fr}.left{border-right:0}.preview-wrap{padding:12px}}
 @media print{
-  body{height:auto;overflow:visible;background:#fff}
+  html,body{height:auto;overflow:visible;background:#fff;margin:0;padding:0}
   .bar,.left,.page-info,dialog{display:none!important}
   .layout{display:block}
-  .preview-wrap{padding:0;background:#fff;overflow:visible;display:block}
-  .page{box-shadow:none;width:auto!important;min-height:0!important;padding:0!important;border-radius:0}
+  .preview-wrap{padding:0;margin:0;background:#fff;overflow:visible;display:block}
+  .page{box-shadow:none;width:100%!important;min-height:0!important;border-radius:0;margin:0;box-decoration-break:clone;-webkit-box-decoration-break:clone}
   .page .guide{display:none}
   .resume mark{background:none!important;padding:0}
   .resume .entry-head{break-after:avoid}
@@ -67,7 +67,10 @@ dialog h3{font-size:15px;margin-bottom:6px}
 .t-head h3{margin:0;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
 .delta{font-size:12px;font-weight:600;padding:2px 8px;border-radius:99px;font-variant-numeric:tabular-nums}
 .delta.up{background:var(--good-soft);color:var(--good)}.delta.down{background:var(--bad-soft);color:var(--bad)}
-#autoBtn{margin-top:10px;height:40px;font-size:13.5px;font-weight:600}
+.auto-row{display:flex;gap:8px;align-items:center;margin-top:10px}
+.auto-row #autoBtn{margin-top:0;flex:1;height:40px;font-size:13.5px;font-weight:600}
+.auto-row #stopAutoBtn{height:40px;flex:none;padding:0 14px;color:var(--bad);border-color:color-mix(in srgb,var(--bad) 35%,var(--line))}
+.auto-row #autoBtn:disabled{pointer-events:none;opacity:.72}
 .auto-hint{margin:6px 2px 4px}
 .steps{display:flex;flex-direction:column;gap:8px;margin-top:10px}
 .step{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--panel)}

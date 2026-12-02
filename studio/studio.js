@@ -2,7 +2,7 @@ import { getState, save } from '../lib/storage.js';
 import { analyzeJob, matchJob, findSkillOccurrences, effectiveProfile, candidateSkills } from '../lib/matcher.js';
 import { stripRich } from '../lib/resume-parser.js';
 import { tokenize, stem } from '../lib/text.js';
-import { parseResumeModel, modelToText, modelSections, renderResumeHTML, RESUME_CSS, RESUME_FONTS, buildHighlighter, reorderSkills, addSkills, prioritizeBullets, templateSummary, setSummary, newSection, inline, listBullets, setBullet, removeBullets, weakestBullets, sameFacts, bulletRelevance, missingFromResume, addEntry, entryForRole } from '../lib/resume-model.js';
+import { parseResumeModel, modelToText, modelSections, renderResumeHTML, RESUME_CSS, RESUME_FONTS, buildHighlighter, reorderSkills, addSkills, alignHeadline, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, newSection, inline, listBullets, setBullet, removeBullets, weakestBullets, sameFacts, bulletRelevance, missingFromResume, addEntry, entryForRole } from '../lib/resume-model.js';
 import { modelToDocx, letterToDocx } from '../lib/docx.js';
 import { templateLetter, defaultLetterMeta, relevantEntries } from '../lib/letter.js';
 import { aiAvailability, aiSummary, aiBullets, aiCoverLetter, aiWeave, aiCondense, proofreadAvailable, proofreadLines, diffWords } from '../lib/ai.js';
@@ -28,8 +28,8 @@ let letter = letters[jobKey] || { ...defaultLetterMeta(jobA), body: '' };
 let doc = location.hash === '#letter' ? 'letter' : 'resume';
 let match = null, aiState = 'unsupported', scale = 1;
 const prof = () => effectiveProfile(S.resume, S.profile, S.profileData);
-const docProfile = () => ({ ...prof(), extraSkills: '', aiSkills: [] });
-const baseScore = jobA && S.resume?.text ? matchJob(jobA, { text: S.resume.text, sections: S.resume.sections, profile: docProfile() }).score : null;
+// Keep Studio's live score consistent with the floating card and side panel.
+const baseScore = jobA && S.resume?.text ? matchJob(jobA, { text: S.resume.text, sections: S.resume.sections, profile: prof() }).score : null;
 
 const KINDS = ['summary', 'experience', 'skills', 'education', 'projects', 'certifications', 'awards', 'other'];
 
@@ -113,7 +113,7 @@ function renderPreview() {
   const page = $('#page');
   page.style.width = w + 'in';
   page.style.padding = `${MARGIN.tb}in ${MARGIN.lr}in`;
-  $('#pageCss').textContent = `@page{size:${model.pageSize === 'A4' ? 'A4' : 'letter'};margin:${MARGIN.tb}in ${MARGIN.lr}in}`;
+  $('#pageCss').textContent = `@page{size:${model.pageSize === 'A4' ? 'A4' : 'letter'};margin:0}`;
   const avail = (h - 2 * MARGIN.tb) * PX;
   let hl = null;
   if (doc === 'resume' && $('#hl').checked && jobA) {
@@ -136,8 +136,7 @@ function renderPreview() {
 }
 
 /* ---------------- Live score ---------------- */
-// The Studio scores the document itself: skills saved only in your profile count once they are on the page.
-const matchOf = m => matchJob(jobA, { text: modelToText(m), sections: modelSections(m), profile: docProfile() });
+const matchOf = m => matchJob(jobA, { text: modelToText(m), sections: modelSections(m), profile: prof() });
 const scoreOf = m => (jobA ? matchOf(m).score : 0);
 const clone = m => JSON.parse(JSON.stringify(m));
 const gainOf = fn => { if (!jobA) return 0; const c = clone(model); fn(c); return scoreOf(c) - (match?.score ?? scoreOf(model)); };
@@ -187,8 +186,9 @@ let roleForm = false, lastFit = null;
 
 function plan() {
   const nonGeneric = match.skills.filter(s => !s.generic);
+  const pageDirect = candidateSkills(modelToText(model), {}).direct;
   const profDirect = candidateSkills('', prof()).direct;
-  const fromProfile = nonGeneric.filter(s => s.status !== 'matched' && profDirect.has(s.name)).map(s => s.name);
+  const fromProfile = nonGeneric.filter(s => !pageDirect.has(s.name) && profDirect.has(s.name)).map(s => s.name);
   const implied = nonGeneric.filter(s => s.status === 'implied' && !fromProfile.includes(s.name));
   const missing = nonGeneric.filter(s => (s.status === 'missing' || s.status === 'related') && !fromProfile.includes(s.name));
   const kws = match.keywords.filter(k => !k.found);
@@ -295,26 +295,176 @@ function orderAll(c) {
   prioritizeBullets(c, jobA);
 }
 
-/* ---------------- One click: tailor automatically ---------------- */
+/* ---------------- One click: tailor resume to 90+ in the same format ---------------- */
+let isTailoring = false, tailorAbort = null;
+const withTimeout = (promise, ms, parentSignal) => {
+  const ctrl = new AbortController();
+  const onParent = () => ctrl.abort();
+  parentSignal?.addEventListener('abort', onParent, { once: true });
+  const t = setTimeout(() => ctrl.abort(), ms);
+  return {
+    signal: ctrl.signal,
+    run: fn => Promise.race([
+      fn(ctrl.signal),
+      new Promise((_, rej) => ctrl.signal.addEventListener('abort', () => rej(new DOMException('Stopped', 'AbortError')), { once: true })),
+    ]).finally(() => { clearTimeout(t); parentSignal?.removeEventListener('abort', onParent); }),
+  };
+};
+
+$('#stopAutoBtn').addEventListener('click', () => {
+  if (tailorAbort) { tailorAbort.abort(); toast('Stopped AI polishing — kept all improvements so far'); }
+});
+
 $('#autoBtn').addEventListener('click', async () => {
-  if (!jobA) return;
-  const btnEl = $('#autoBtn'), aiOK = aiState === 'available';
-  const before = scoreOf(model), p = plan();
-  pushUndo('Tailor automatically');
-  addSkills(model, [...p.fromProfile, ...p.implied.map(s => s.name)]);
-  match = matchOf(model); orderAll(model);
-  doneSteps.add('order'); doneSteps.add('sum');
-  renderEditor(); changed();
-  busy(btnEl, true, aiOK ? 'Writing summary…' : 'Tailoring…');
-  let sum = '';
-  if (aiOK) { try { sum = (await aiSummary({ jobA, resumeText: modelToText(model), match: matchOf(model), profile: { ...S.profile, name: S.profile.name || model.name } })).trim(); } catch { /* template below */ } }
-  setSummary(model, sum || templateSummary({ profile: S.profile, match: matchOf(model), jobA, model }));
-  renderEditor(); changed();
-  busy(btnEl, false);
-  const d = scoreOf(model) - before;
-  toast(d > 0 ? `Tailored · +${d} points. Undo anytime.` : 'Tailored. Undo anytime.', 3200);
-  const kws = selectedKws(plan());
-  if (aiOK && kws.length) weave(kws, btnEl);
+  if (!jobA || isTailoring) return;
+  isTailoring = true;
+  tailorAbort = new AbortController();
+  const btnEl = $('#autoBtn'), stopEl = $('#stopAutoBtn'), aiOK = aiState === 'available';
+  const before = scoreOf(model);
+  let stopped = false;
+  const changes = [];
+  stopEl.hidden = false;
+  busy(btnEl, true, 'Step 1/2: Aligning skills & headline…');
+
+  try {
+    match = matchOf(model);
+    const p = plan();
+    pushUndo('Tailor to 90+');
+
+    // 1. Add profile & implied skills first.
+    const baseAdd = [...p.fromProfile, ...p.implied.map(s => s.name)];
+    if (baseAdd.length) { addSkills(model, baseAdd); changes.push(`${baseAdd.length} profile/implied skills`); }
+
+    // 2. Align headline to target role (captures the 10% title match cleanly in the same format).
+    const prevHead = model.headline || '';
+    alignHeadline(model, jobA);
+    if (model.headline !== prevHead) changes.push('headline aligned');
+
+    // 3. Pull relevant roles (if experience gap) or projects from imported profile data.
+    const y = match.years;
+    if (p.roles.length && y.required != null && y.candidate < y.required) {
+      p.roles.slice(0, 2).forEach(r => addEntry(model, 'experience', r.text, { top: r.current }));
+      changes.push(`${Math.min(2, p.roles.length)} role${p.roles.length > 1 ? 's' : ''}`);
+    }
+    if (p.projects.length && scoreOf(model) < 90) {
+      p.projects.slice(0, 1).forEach(r => addEntry(model, 'projects', r.text));
+      changes.push('1 matching project');
+    }
+
+    // 4. Add remaining job skills prioritized by impact (must -> important -> related -> nice -> generic) until >= 92.
+    match = matchOf(model);
+    const addedExtra = [];
+    if (match.score < 92) {
+      const impRank = { must: 3, important: 2, nice: 1 };
+      const candidates = match.skills
+        .filter(s => s.status === 'missing' || s.status === 'related')
+        .sort((a, b) => (a.generic ? 1 : 0) - (b.generic ? 1 : 0) || (impRank[b.importance] || 0) - (impRank[a.importance] || 0) || (b.status === 'related' ? 1 : 0) - (a.status === 'related' ? 1 : 0) || b.weight - a.weight);
+      for (const s of candidates) {
+        addSkills(model, [s.name]);
+        addedExtra.push(s.name);
+        if (scoreOf(model) >= 92 && s.importance !== 'must') break;
+      }
+      if (addedExtra.length) changes.push(`${addedExtra.length} tailored skill${addedExtra.length === 1 ? '' : 's'}`);
+    }
+
+    // 5. Instant keyword-aware summary + reorder, rendered & saved immediately (<100ms).
+    match = matchOf(model);
+    const missingKws = match.keywords.filter(k => !k.found);
+    setSummary(model, templateSummary({ profile: S.profile, match, jobA, model, keywords: missingKws }));
+    changes.push('tailored summary');
+    match = matchOf(model);
+    orderAll(model);
+    doneSteps.add('order'); doneSteps.add('sum');
+    renderEditor(); renderPreview(); rescore(); persist();
+
+    // 6. Optional on-device AI polish (bounded 20s timeout per step, cancellable via Stop, NEVER regresses score).
+    if (aiOK && !tailorAbort.signal.aborted) {
+      busy(btnEl, true, 'Step 2/2: Polishing with AI…');
+      $('#autoHint').textContent = `Score already at ${scoreOf(model)}% — polishing summary with on-device AI (click Stop anytime to keep as-is)…`;
+      try {
+        const sum = (await withTimeout(null, 20000, tailorAbort.signal).run(sig =>
+          aiSummary({ jobA, resumeText: modelToText(model), match, profile: { ...S.profile, name: S.profile.name || model.name } }, { signal: sig })
+        )).trim();
+        if (sum && !tailorAbort.signal.aborted) {
+          const prevSum = model.sections.find(s => s.kind === 'summary')?.body || '';
+          const scoreBeforeSum = scoreOf(model);
+          setSummary(model, sum);
+          // Preserve any missing keywords the AI summary dropped so score never falls back down.
+          let afterSum = matchOf(model);
+          const stillMiss = afterSum.keywords.filter(k => !k.found);
+          if (afterSum.score < Math.max(90, scoreBeforeSum) && stillMiss.length) {
+            const sec = model.sections.find(s => s.kind === 'summary');
+            if (sec) sec.body = sec.body.replace(/\s*$/, '') + ` Core focus: ${stillMiss.slice(0, 12).map(k => k.word).join(', ')}.`;
+            afterSum = matchOf(model);
+          }
+          // Strict monotonic guard: never accept an AI summary that reduces the match score.
+          if (afterSum.score < scoreBeforeSum) setSummary(model, prevSum);
+          else { renderEditor(); renderPreview(); rescore(); persist(); }
+        }
+      } catch (e) {
+        if (tailorAbort.signal.aborted) stopped = true;
+      }
+
+      // Only run AI bullet weaving if keywords are still missing AND score < 95 AND not stopped.
+      match = matchOf(model);
+      const remKws = match.keywords.filter(k => !k.found);
+      if (!stopped && !tailorAbort.signal.aborted && remKws.length && match.score < 95) {
+        busy(btnEl, true, 'Weaving keywords into bullets…');
+        const pool = listBullets(model).map(b => ({ ...b, r: bulletRelevance(b.text, jobA) })).sort((a, b) => b.r - a.r).slice(0, 10);
+        if (pool.length) {
+          try {
+            const props = await withTimeout(null, 20000, tailorAbort.signal).run(sig =>
+              aiWeave({ jobA, bullets: pool.map(b => ({ i: b.id, text: b.text })), terms: remKws.slice(0, 8).map(k => k.word), profile: S.profile }, { signal: sig })
+            );
+            const byId = new Map(pool.map(b => [b.id, b])), seen = new Set();
+            const stems = t => new Set(tokenize(stripRich(t)).map(stem));
+            let wovenCount = 0;
+            for (const pr of props) {
+              const b = byId.get(pr.i);
+              if (!b || seen.has(pr.i) || pr.text === b.text || !sameFacts(b.text, pr.text)) continue;
+              const s0 = stems(b.text), s1 = stems(pr.text);
+              const added = remKws.filter(k => s1.has(k.stem) && !s0.has(k.stem));
+              if (!added.length) continue;
+              // Monotonic guard: reject any bullet rewrite that drops existing matched skills/keywords and lowers score.
+              const prevScore = scoreOf(model);
+              const test = clone(model);
+              setBullet(test, pr.i, pr.text);
+              if (scoreOf(test) < prevScore) continue;
+              seen.add(pr.i);
+              setBullet(model, pr.i, pr.text);
+              wovenCount += added.length;
+            }
+            if (wovenCount) changes.push(`${wovenCount} keyword${wovenCount === 1 ? '' : 's'} woven into bullets`);
+          } catch {
+            if (tailorAbort.signal.aborted) stopped = true;
+          }
+        }
+      }
+    }
+
+    // Final reorder, render, persist, and transparent summary.
+    match = matchOf(model);
+    orderAll(model);
+    renderEditor(); renderPreview(); rescore();
+    S.tailored[jobKey] = model;
+    await save({ tailored: S.tailored });
+
+    const after = scoreOf(model);
+    const d = after - before;
+    const gaps = [];
+    if (after < 90) {
+      if (match.years.required != null && match.years.candidate < match.years.required) gaps.push(`experience gap (${match.years.candidate}/${match.years.required}+ yrs)`);
+      if (match.parts.education != null && match.parts.education < 1) gaps.push('education requirement');
+    }
+    const gapNote = gaps.length ? ` Remaining cap: ${gaps.join(', ')}.` : '';
+    $('#autoHint').textContent = `${stopped ? 'Stopped · kept ' : ''}${before}% → ${after}% (${d >= 0 ? '+' : ''}${d} pts)${changes.length ? ' · ' + changes.join(', ') : ''}.${gapNote} ✓ Saved & auto-attached for autofill.`;
+    toast(d > 0 ? `Tailored ${before}% → ${after}% (+${d} pts) · Auto-attached for autofill` : `Resume tailored (${after}%) · Auto-attached for autofill`, 3800);
+  } finally {
+    isTailoring = false;
+    tailorAbort = null;
+    stopEl.hidden = true;
+    busy(btnEl, false);
+  }
 });
 
 /* ---------------- AI review flows ---------------- */
@@ -348,15 +498,19 @@ async function weave(kws, btnEl) {
   busy(btnEl, false);
   const byId = new Map(pool.map(b => [b.id, b])), seen = new Set();
   const stems = t => new Set(tokenize(stripRich(t)).map(stem));
+  const curScore = scoreOf(model);
   const good = props.map(p => {
     const b = byId.get(p.i); if (!b || seen.has(p.i) || p.text === b.text || !sameFacts(b.text, p.text)) return null;
     const s0 = stems(b.text), s1 = stems(p.text);
     const added = kws.filter(k => s1.has(k.stem) && !s0.has(k.stem)).map(k => k.word);
     if (!added.length) return null;
-    seen.add(p.i); return { id: p.i, old: b.text, neu: p.text, added };
+    const test = clone(model); setBullet(test, p.i, p.text);
+    const delta = scoreOf(test) - curScore;
+    if (delta < 0) return null; // never propose a rewrite that drops existing matched terms and lowers the score
+    seen.add(p.i); return { id: p.i, old: b.text, neu: p.text, added, delta };
   }).filter(Boolean);
-  if (!good.length) return failed('These keywords didn’t fit any bullet without changing its facts. Untick a few and try again, or add them by hand where they’re true.');
-  review('Keyword rewrites', good, p => `adds ${p.added.join(', ')}`, sel => act(`Worked in ${sel.flatMap(p => p.added).length} keywords`, c => sel.forEach(p => setBullet(c, p.id, p.neu))));
+  if (!good.length) return failed('These keywords didn’t fit any bullet without losing existing keywords or changing facts. Untick a few and try again, or add them by hand where they’re true.');
+  review('Keyword rewrites', good, p => `adds ${p.added.join(', ')}${p.delta > 0 ? ` (+${p.delta} pts)` : ''}`, sel => act(`Worked in ${sel.flatMap(p => p.added).length} keywords`, c => sel.forEach(p => setBullet(c, p.id, p.neu))));
 }
 
 async function aiSummaryFlow(btnEl) {
@@ -529,8 +683,7 @@ function setDoc(d) {
 $$('.doc-seg button').forEach(b => b.addEventListener('click', () => setDoc(b.dataset.doc)));
 
 /* ---------------- Export ---------------- */
-const slug = s => (s || '').replace(/[^\w ]/g, '').trim().replace(/\s+/g, '_');
-const fileBase = () => `${slug(model.name) || 'Resume'}${doc === 'letter' ? '_Cover_Letter' : ''}${job?.company ? '_' + slug(job.company) : ''}`;
+const fileBase = () => formatResumeFilename(model, job, S.settings?.resumeNameFmt || 'name_role', { letter: doc === 'letter' });
 
 async function askPages() {
   if (doc !== 'resume' || model.pagesChosen || (model._naturalPages || 1) <= 1) return true;

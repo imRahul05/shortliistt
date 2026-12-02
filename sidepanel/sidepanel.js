@@ -5,7 +5,7 @@ import { extractResumeFile, cleanResumeText, stripRich } from '../lib/resume-par
 import { templateLetter, defaultLetterMeta, relevantEntries } from '../lib/letter.js';
 import { STATUSES, STATUS_LABEL, appKey, getApps, upsertApp, removeApp, dueFollowUps, agoText, toCSV } from '../lib/tracker.js';
 import { importGitHub, importLinkedIn, githubUsername, mergeList, KEYS, yearsFromWork, fmtYM, parseMonth } from '../lib/importers.js';
-import { parseResumeModel, modelSections } from '../lib/resume-model.js';
+import { parseResumeModel, modelToText, modelSections } from '../lib/resume-model.js';
 import { aiAvailability, AI_LABEL, aiInsights, aiAnswer, aiCoverLetter, downloadModel, aiParseResume, aiJobRequirements, summarizeJob } from '../lib/ai.js';
 import { $, $$, toast, md, download, busy, scoreClass, scoreColor, ICON, MARK, fmtMonths, fmtMonth } from '../lib/ui.js';
 import { escapeHtml as esc, debounce } from '../lib/text.js';
@@ -13,6 +13,30 @@ import { escapeHtml as esc, debounce } from '../lib/text.js';
 let S = await getState();
 let job = null, jobA = null, match = null, aiState = 'unsupported', currentTabId = null;
 const aiReqCache = new Map();
+
+/* ---------------- Side panel open/close presence port ---------------- */
+(async () => {
+  try {
+    // Only report side-panel presence when actually inside the side panel (not when opened as a tab from a notification).
+    const asTab = await chrome.tabs.getCurrent().catch(() => null);
+    if (asTab) return;
+    const win = await chrome.windows.getCurrent().catch(() => null);
+    if (win?.id == null) return;
+    let panelPort = null;
+    const connectPanel = () => {
+      try {
+        panelPort = chrome.runtime.connect({ name: `sidepanel:${win.id}` });
+        panelPort.onDisconnect.addListener(() => {
+          panelPort = null;
+          // Reconnect if Chrome restarted the MV3 service worker while the panel remained open.
+          if (document.visibilityState !== 'hidden') setTimeout(connectPanel, 300);
+        });
+      } catch {}
+    };
+    connectPanel();
+    window.addEventListener('pagehide', () => { try { panelPort?.disconnect(); } catch {} });
+  } catch {}
+})();
 
 /* ---------------- Icons ---------------- */
 $('#brandMark').outerHTML = MARK;
@@ -130,6 +154,8 @@ function setJob(j) {
   job = j;
   jobA = analyzeJob(j);
   $('#aiCard').hidden = true; $('#aiInsights').innerHTML = '';
+  $('#aiFollowup').hidden = true; $('#aiCustomPrompt').value = '';
+  if (aiOn()) $('#aiInsightsBtn').lastChild.textContent = ' Generate AI insights';
   $('#jobTitle').textContent = j.title || 'Untitled role';
   $('#jobMeta').textContent = [j.company, j.location].filter(Boolean).join(' · ') || new URL(j.url, 'https://x').hostname;
   $('#jobSrc').textContent = `via ${j.source || 'page'}`;
@@ -140,7 +166,11 @@ function setJob(j) {
 function rescore() {
   if (!jobA) return;
   if (!S.resume?.text) { showState('needResume'); return; }
-  match = matchJob(jobA, { text: S.resume.text, sections: S.resume.sections, profile: prof() });
+  const savedTailored = job?.url ? S.tailored?.[job.url] : null;
+  const resumeDoc = savedTailored
+    ? { text: modelToText(savedTailored), sections: modelSections(savedTailored), profile: prof() }
+    : { text: S.resume.text, sections: S.resume.sections, profile: prof() };
+  match = matchJob(jobA, resumeDoc);
   showState('job');
   renderMatch();
   renderTrackRow();
@@ -284,17 +314,43 @@ $('#jeApply').addEventListener('click', async () => {
 });
 $('#scanBtn').addEventListener('click', () => scan(true));
 $('#scanBtn2').addEventListener('click', () => scan(true));
-
-async function runInsights() {
-  if (!match) return;
-  if (!aiOn() && !(await enableAI())) return;
-  const btn = $('#aiInsightsBtn'), out = $('#aiInsights');
-  busy(btn, true, 'Thinking…'); $('#aiCard').hidden = false; out.innerHTML = '<span class="muted">Reading the job and your resume…</span>';
-  try { await aiInsights({ jobA, resumeText: S.resume.text, match, profile: S.profile }, { onChunk: t => (out.innerHTML = md(t)) }); }
-  catch (e) { out.innerHTML = `<p class="muted">AI error: ${esc(e.message)}</p>`; }
-  busy(btn, false);
+async function forceScanPageForm() {
+  const t = await activeTab();
+  if (!t || !/^https?:/.test(t.url || '')) return toast('Open a webpage first');
+  chrome.runtime.sendMessage({ type: 'force-scan-form', tabId: t.id }).catch(() => {});
+  await refreshForm();
+  toast(formScan?.fields?.length ? `Found ${formScan.fields.length} field${formScan.fields.length === 1 ? '' : 's'} on this page` : 'Scanned this page');
 }
-$('#aiInsightsBtn').addEventListener('click', runInsights);
+$('#forceFormBtn')?.addEventListener('click', () => { showTab('apply'); forceScanPageForm(); });
+$('#rescanFormBtn')?.addEventListener('click', () => forceScanPageForm());
+
+let insightsRunning = false;
+async function runInsights(customPrompt = '') {
+  if (!match || insightsRunning) return;
+  if (!aiOn() && !(await enableAI())) return;
+  insightsRunning = true;
+  const btn = $('#aiInsightsBtn'), rerunBtn = $('#aiRerunBtn'), out = $('#aiInsights');
+  busy(btn, true, 'Thinking…');
+  if (rerunBtn) busy(rerunBtn, true, 'Thinking…');
+  $('#aiCard').hidden = false;
+  out.innerHTML = '<span class="muted">Reading the job and your resume…</span>';
+  try {
+    const savedTailored = job?.url ? S.tailored?.[job.url] : null;
+    const resumeText = savedTailored ? modelToText(savedTailored) : S.resume.text;
+    await aiInsights({ jobA, resumeText, match, profile: S.profile, userPrompt: customPrompt }, { onChunk: t => (out.innerHTML = md(t)) });
+    $('#aiFollowup').hidden = false;
+  } catch (e) {
+    out.innerHTML = `<p class="muted">AI error: ${esc(e.message)}</p>`;
+  } finally {
+    busy(btn, false);
+    if (rerunBtn) busy(rerunBtn, false);
+    if (!$('#aiFollowup').hidden) btn.lastChild.textContent = ' Regenerate insights';
+    insightsRunning = false;
+  }
+}
+$('#aiInsightsBtn').addEventListener('click', () => runInsights($('#aiCustomPrompt').value.trim()));
+$('#aiRerunBtn').addEventListener('click', () => runInsights($('#aiCustomPrompt').value.trim()));
+$('#aiCustomPrompt').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runInsights($('#aiCustomPrompt').value.trim()); } });
 
 $('#tailorBtn').addEventListener('click', async () => {
   await save({ currentJob: job });
@@ -303,61 +359,287 @@ $('#tailorBtn').addEventListener('click', async () => {
 
 /* ---------------- Apply tab ---------------- */
 /* ---------------- Apply: form detection, autofill (incl. account creation), page buttons ---------------- */
-let formScan = null;
+let formScan = null, afAutoActive = false, lastAutoFillSig = '';
+const afSelected = new Map(); // fieldId -> boolean
+const afStatus = new Map();   // fieldId -> 'ready' | 'filled' | 'review'
 const KIND = {
   signup: ['Create-account form', 'Fills your name and email and creates a strong password, saved here so you can sign in later.', 'Autofill & create password'],
   signin: ['Sign-in form', '', 'Fill saved login'],
-  application: ['Application form', 'Fills your details and attaches your resume. Review before submitting.', 'Autofill this page'],
+  application: ['Application form', 'Review detected fields below, then fill in one click.', 'Autofill selected fields'],
   none: ['No form on this page', 'Open a job application, sign-up or sign-in page (Workday, Greenhouse, Lever…).', 'Autofill this page'],
 };
+const CTRL_LABEL = { select: 'Dropdown', combobox: 'Dropdown', file: 'File', password: 'Password', checkbox: 'Check', textarea: 'Text', text: '' };
+
 async function refreshForm() {
   if ($('#tab-apply').hidden) return;
   const t = await activeTab();
-  if (!t || !/^https?:/.test(t.url || '')) { formScan = { kind: 'none', actions: [] }; return renderForm(); }
-  formScan = await chrome.runtime.sendMessage({ type: 'form-scan', tabId: t.id }).catch(() => ({ kind: 'none', actions: [] }));
+  if (!t || !/^https?:/.test(t.url || '')) { formScan = { kind: 'none', actions: [], fields: [], steps: [] }; return renderForm(); }
+  formScan = await chrome.runtime.sendMessage({ type: 'form-scan', tabId: t.id }).catch(() => ({ kind: 'none', actions: [], fields: [], steps: [] }));
   formScan.tabId = t.id;
+  for (const fld of (formScan.fields || [])) {
+    if (!afSelected.has(fld.id)) afSelected.set(fld.id, !!fld.checked);
+    if (!afStatus.has(fld.id)) afStatus.set(fld.id, fld.status || 'ready');
+  }
   renderForm(); renderVault();
+  // Auto-fill next page seamlessly when an active autofill session advances to a new step/page!
+  const fillableReady = (formScan.fields || []).filter(fld => fld.status === 'ready');
+  const stepSig = `${t.url}|${formScan.stepName}|${fillableReady.map(f => f.id).join(',')}`;
+  if (afAutoActive && $('#afAutoNext')?.checked && formScan.kind !== 'none' && fillableReady.length > 0 && stepSig !== lastAutoFillSig) {
+    lastAutoFillSig = stepSig;
+    runPanelAutofill(true);
+  }
 }
+
+function renderFieldChecklist() {
+  const f = formScan || { fields: [], steps: [] };
+  const fields = f.fields || [];
+  const wrap = $('#afFieldsWrap');
+  const bar = $('#afBar');
+  const head = $('#jrHead');
+  const tl = $('#jrTimeline');
+  const nextBtn = $('#jrNextBtn');
+  if (f.kind === 'none' && !fields.length) {
+    wrap.hidden = true; bar.hidden = true; head.hidden = true; tl.hidden = true; nextBtn.hidden = true;
+    return;
+  }
+  const fillableFields = fields.filter(fld => fld.status !== 'missing');
+  const checkedCount = fillableFields.filter(fld => afSelected.get(fld.id) ?? fld.checked).length;
+  const filledCount = fields.filter(fld => (afStatus.get(fld.id) || fld.status) === 'filled').length;
+  const pctDone = fields.length ? Math.round((filledCount / fields.length) * 100) : (f.kind !== 'none' ? 100 : 0);
+
+  // Jobright-style top progress header + emerald bar
+  head.hidden = false;
+  bar.hidden = false;
+  $('#jrState').textContent = pctDone >= 100 && filledCount > 0 ? 'Completed' : filledCount > 0 ? 'In progress' : 'Ready';
+  $('#jrPct').textContent = `${pctDone}%`;
+  $('#afBarFill').style.width = `${pctDone}%`;
+
+  // Jobright-style visual step timeline (prior completed steps + current step with emerald left guide)
+  const prevSteps = (f.steps || []).filter(s => s.label && s.label.toLowerCase() !== (f.stepName || '').toLowerCase());
+  const curStepDone = fields.length > 0 && filledCount === fields.length;
+  const stepHtml = prevSteps.map(s => `<div class="jr-step"><span class="jr-tick done">✓</span><span>${esc(s.label)}</span></div>`).join('')
+    + (f.stepName ? `<div class="jr-step"><span class="jr-tick ${curStepDone ? 'done' : 'pend'}">${curStepDone ? '✓' : '•'}</span><span>${esc(f.stepName)}</span></div>` : '')
+    + (fields.length ? `<div class="jr-sub">${fields.map(fld => {
+      const done = (afStatus.get(fld.id) || fld.status) === 'filled';
+      const badge = done ? '<span class="mini-ok">✓</span>' : fld.status === 'missing' ? '<span class="muted" style="font-size:10px">Manual</span>' : '';
+      return `<div class="jr-sub-item ${done ? 'done' : 'pend'}" data-fid="${esc(fld.id)}" data-frame="${fld.frameId ?? 0}"><span>${esc(fld.label)}</span>${badge}</div>`;
+    }).join('')}</div>` : '');
+  tl.hidden = !stepHtml;
+  tl.innerHTML = stepHtml;
+
+  // Big emerald next-step CTA (e.g. "Create Account ▶" / "Next ▶" / "Apply Now & Autofill ▶")
+  const prim = (f.actions || []).find(a => a.primary);
+  const applyStart = f.kind === 'none' && prim && /apply|start/i.test(prim.label);
+  if (prim && (filledCount > 0 || pctDone >= 100 || applyStart)) {
+    nextBtn.hidden = false;
+    nextBtn.textContent = applyStart ? `${prim.label} & Autofill ▶` : `${prim.label} ▶`;
+    nextBtn.dataset.key = prim.key;
+    nextBtn.dataset.frame = String(prim.frameId ?? 0);
+    nextBtn.dataset.label = applyStart ? `Click ${prim.label}` : prim.label;
+  } else {
+    nextBtn.hidden = true;
+  }
+  $('#autofillBtn').hidden = !!applyStart;
+
+  if (!fields.length) { wrap.hidden = true; return; }
+  wrap.hidden = false;
+  $('#afCount').textContent = fillableFields.length
+    ? `${checkedCount}/${fillableFields.length} ready${fields.length > fillableFields.length ? ` · ${fields.length - fillableFields.length} manual` : ''}`
+    : `${fields.length} field${fields.length === 1 ? '' : 's'} detected`;
+  $('#afAll').checked = fillableFields.length > 0 && checkedCount === fillableFields.length;
+  $('#afAll').indeterminate = checkedCount > 0 && checkedCount < fillableFields.length;
+
+  $('#afFields').innerHTML = fields.map(fld => {
+    const isMissing = fld.status === 'missing';
+    const on = !isMissing && (afSelected.get(fld.id) ?? fld.checked);
+    const st = afStatus.get(fld.id) || fld.status || 'ready';
+    const badge = st === 'filled' ? '✓ Filled' : st === 'review' ? '⚠ Review' : st === 'missing' ? 'Manual' : 'Ready';
+    const typeTag = CTRL_LABEL[fld.controlType] || '';
+    const sub = fld.proposedValue || fld.currentValue || (isMissing ? 'Fill on page or add in Profile' : '');
+    return `<div class="af-row" data-fid="${esc(fld.id)}" data-frame="${fld.frameId ?? 0}">
+      <input type="checkbox" class="af-box" ${on ? 'checked' : ''} ${isMissing ? 'disabled' : ''} aria-label="Fill ${esc(fld.label)}">
+      <div class="af-info" title="Click to highlight this field on the page">
+        <div class="af-top"><span class="af-lbl">${esc(fld.label)}</span>${typeTag ? `<span class="af-type">${typeTag}</span>` : ''}</div>
+        <div class="af-val">${esc(sub)}</div>
+      </div>
+      <span class="af-st ${st === 'missing' ? 'ready' : st}">${badge}</span>
+    </div>`;
+  }).join('');
+}
+
+$('#jrTimeline').addEventListener('click', e => {
+  const item = e.target.closest('.jr-sub-item[data-fid]'); if (!item || !formScan?.tabId) return;
+  chrome.runtime.sendMessage({ type: 'scroll-to-field', tabId: formScan.tabId, id: item.dataset.fid, frameId: +item.dataset.frame }).catch(() => {});
+});
+
+$('#jrNextBtn').addEventListener('click', async () => {
+  const b = $('#jrNextBtn');
+  if (!formScan?.tabId || !b.dataset.key) return;
+  afAutoActive = !!$('#afAutoNext')?.checked;
+  busy(b, true, `${b.dataset.label || 'Continuing'}…`);
+  const r = await chrome.runtime.sendMessage({ type: 'page-action', tabId: formScan.tabId, key: b.dataset.key, frameId: +b.dataset.frame, label: b.dataset.label || '' });
+  busy(b, false);
+  if (!r?.ok) toast('That button is no longer on the page');
+  setTimeout(refreshForm, 1200);
+});
+
 function renderForm() {
-  const f = formScan || { kind: 'none', actions: [] };
+  const f = formScan || { kind: 'none', actions: [], fields: [] };
   const [title, hint, btn] = KIND[f.kind] || KIND.none;
-  $('#formKind').className = 'form-kind ' + f.kind;
-  $('#formKindText').textContent = title + (f.kind === 'application' && f.empty ? ` · ${f.empty} empty field${f.empty === 1 ? '' : 's'}` : '');
+  const offerSignup = f.kind === 'signin' && !f.account && !!f.signupAction;
+  $('#formKind').className = 'form-kind ' + (offerSignup ? 'signup' : f.kind);
+  $('#formKindText').textContent = offerSignup
+    ? 'No saved account yet'
+    : title + (f.kind === 'application' && f.empty ? ` · ${f.empty} empty field${f.empty === 1 ? '' : 's'}` : '');
   $('#formHost').textContent = f.host || '';
-  $('#formHint').textContent = f.kind === 'signin' ? (f.account ? `Uses your saved login (${f.account.email || 'email'}).` : 'No saved login for this site yet — fills your email only.') : hint;
-  const b = $('#autofillBtn'); b.lastChild.textContent = ' ' + btn; b.disabled = f.kind === 'none';
+  $('#formHint').textContent = offerSignup
+    ? `No login saved for this site — click below to open “${f.signupAction.label}” and autofill your details + a strong password.`
+    : f.kind === 'signin'
+      ? (f.account ? `Uses your saved login (${f.account.email || 'email'}).` : 'No saved login for this site yet — fills your email only.')
+      : hint;
+  renderFieldChecklist();
+  const showTailorPrompt = f.kind === 'application' && f.files > 0 && !f.tailoredResume && !!f.canQuickTailor;
+  $('#afTailorPrompt').hidden = !showTailorPrompt && !f._justTailored;
+  if (showTailorPrompt) {
+    $('#afTailorText').textContent = `Customize your resume for ${f.tailorJobTitle || 'this role'} right here for a higher match, or attach your original?`;
+    $('#afQuickTailorBtn').hidden = false;
+    $('#afPreviewResumeBtn').hidden = true;
+  }
+  const b = $('#autofillBtn');
+  const fields = f.fields || [];
+  const selCount = fields.filter(fld => afSelected.get(fld.id) ?? fld.checked).length;
+  b.lastChild.textContent = ' ' + (offerSignup ? 'Create account & autofill' : f.kind === 'application' && fields.length ? `Autofill ${selCount} field${selCount === 1 ? '' : 's'}` : btn);
+  b.disabled = !offerSignup && (f.kind === 'none' || (fields.length > 0 && selCount === 0));
   const acts = f.actions || [];
   $('#pageActionsWrap').hidden = !acts.length;
   $('#pageActions').innerHTML = acts.slice(0, 6).map((a, i) => `<button class="btn small ${a.primary && i === acts.findIndex(x => x.primary) ? 'primary' : ''}" data-key="${esc(a.key)}" data-frame="${a.frameId}">${esc(a.label)}</button>`).join('');
 }
-$('#autofillBtn').addEventListener('click', async () => {
+
+$('#afQuickTailorBtn').addEventListener('click', async () => {
   const t = await activeTab();
-  if (!t || !/^https?:/.test(t.url || '')) return toast('Open an application form first');
-  if (!S.profile.email) toast('Tip: add your email in Profile so it can be filled', 3000);
-  const btn = $('#autofillBtn'); busy(btn, true, 'Filling…');
-  const note = $('#autofillStatus');
+  if (!t) return;
+  const btn = $('#afQuickTailorBtn');
+  busy(btn, true, 'Tailoring…');
   try {
-    const r = await chrome.runtime.sendMessage({ type: 'autofill', tabId: t.id });
+    const r = await chrome.runtime.sendMessage({ type: 'quick-tailor', tabId: t.id });
+    if (!r?.ok) throw new Error(r?.error || 'Could not tailor resume');
+    $('#afTailorText').textContent = `Tailored ${r.before}% → ${r.after}% (${r.fileName}). Ready to auto-attach!`;
+    btn.hidden = true;
+    $('#afPreviewResumeBtn').hidden = false;
+    if (formScan) formScan._justTailored = true;
+    await refreshForm();
+    $('#afTailorPrompt').hidden = false;
+    toast(`Tailored ${r.before}% → ${r.after}% · ready to attach`, 3200);
+  } catch (e) {
+    toast(e.message || 'Could not tailor resume', 3200);
+  } finally {
+    busy(btn, false);
+  }
+});
+$('#afPreviewResumeBtn').addEventListener('click', () => {
+  chrome.tabs.create({ url: chrome.runtime.getURL('studio/studio.html') });
+});
+
+$('#afAll').addEventListener('change', e => {
+  const on = e.target.checked;
+  for (const fld of (formScan?.fields || [])) afSelected.set(fld.id, on);
+  renderForm();
+});
+$('#afOverwrite').addEventListener('change', () => {
+  if ($('#afOverwrite').checked) {
+    for (const fld of (formScan?.fields || [])) afSelected.set(fld.id, true);
+    renderForm();
+  }
+});
+$('#afFields').addEventListener('change', e => {
+  const row = e.target.closest('.af-row'); if (!row || !e.target.classList.contains('af-box')) return;
+  afSelected.set(row.dataset.fid, e.target.checked);
+  renderForm();
+});
+$('#afFields').addEventListener('click', e => {
+  const info = e.target.closest('.af-info'); if (!info || !formScan?.tabId) return;
+  const row = info.closest('.af-row');
+  chrome.runtime.sendMessage({ type: 'scroll-to-field', tabId: formScan.tabId, id: row.dataset.fid, frameId: +row.dataset.frame }).catch(() => {});
+});
+
+let afFilling = false;
+async function runPanelAutofill(isAuto = false) {
+  if (afFilling) return;
+  const t = await activeTab();
+  if (!t || !/^https?:/.test(t.url || '')) return isAuto ? null : toast('Open an application form first');
+  if (!isAuto && !S.profile.email) toast('Tip: add your email in Profile so it can be filled', 3000);
+  afFilling = true;
+  if (!isAuto) afAutoActive = !!$('#afAutoNext')?.checked;
+  const btn = $('#autofillBtn');
+  const note = $('#autofillStatus');
+  const offerSignup = !isAuto && formScan?.kind === 'signin' && !formScan?.account && !!formScan?.signupAction;
+
+  if (offerSignup) {
+    busy(btn, true, `Opening ${formScan.signupAction.label}…`);
+    try {
+      await chrome.runtime.sendMessage({ type: 'page-action', tabId: t.id, key: formScan.signupAction.key, frameId: formScan.signupAction.frameId ?? 0, label: formScan.signupAction.label });
+      // Wait for the sign-up form to appear (SPA or page redirect) and auto-fill it automatically.
+      let ready = false;
+      for (let i = 0; i < 12; i++) {
+        await new Promise(r => setTimeout(r, 500));
+        const sc = await chrome.runtime.sendMessage({ type: 'form-scan', tabId: t.id }).catch(() => null);
+        if (sc?.kind === 'signup') { formScan = { ...sc, tabId: t.id }; ready = true; break; }
+      }
+      if (!ready) {
+        note.textContent = `Clicked “${formScan.signupAction.label}”. Once the sign-up form loads, click Autofill.`;
+        note.hidden = false;
+        busy(btn, false);
+        afFilling = false;
+        return refreshForm();
+      }
+      busy(btn, true, 'Filling sign-up form…');
+    } catch (e) {
+      note.textContent = e.message || 'Could not open sign-up form';
+      note.hidden = false;
+      busy(btn, false);
+      afFilling = false;
+      return refreshForm();
+    }
+  } else {
+    busy(btn, true, isAuto ? 'Auto-filling next step…' : 'Filling…');
+  }
+
+  const fields = formScan?.fields || [];
+  const selectedIds = !offerSignup && !isAuto && fields.length
+    ? fields.filter(fld => fld.status !== 'missing' && (afSelected.get(fld.id) ?? fld.checked)).map(fld => fld.id)
+    : null;
+  const overwrite = !isAuto && $('#afOverwrite').checked;
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'autofill', tabId: t.id, selectedIds, overwrite, agreeTerms: true });
     if (r?.error) throw new Error(r.error);
+    for (const rf of (r.fields || [])) {
+      if (rf.id) afStatus.set(rf.id, rf.status || 'filled');
+    }
+    const reviewCount = (r.fields || []).filter(rf => rf.status === 'review').length;
     const bits = [];
     if (r.filled) bits.push(`${r.filled} field${r.filled === 1 ? '' : 's'} filled`);
     if (r.passwordFilled) bits.push(r.generated ? 'strong password created and saved below' : 'saved password filled');
-    if (r.attached) bits.push('resume attached');
+    if (r.attached) bits.push(r.tailoredAttached ? `attached ${r.resumeName}` : 'resume attached');
     if (r.photo) bits.push('photo attached');
+    if (reviewCount) bits.push(`${reviewCount} dropdown${reviewCount === 1 ? '' : 's'} need review`);
     let html = esc(bits.length ? bits.join(' · ') : 'Nothing new to fill — the fields already have values') + '.';
     if (r.terms) html += ' <b>Tick the terms/consent checkbox on the page yourself.</b>';
     const prim = r.actions?.find(a => a.primary);
-    if (prim && (r.filled || r.passwordFilled)) html += ` Then press <b style="color:inherit">${esc(prim.label)}</b> below or on the page.`;
+    if (prim && (r.filled || r.passwordFilled)) html += ` Ready — press <b style="color:inherit">${esc(prim.label)} ▶</b> below.`;
     note.innerHTML = html; note.hidden = false;
   } catch (e) { note.textContent = e.message || 'Can’t access this page'; note.hidden = false; }
   busy(btn, false);
+  afFilling = false;
+  renderFieldChecklist();
   refreshForm();
-});
+}
+$('#autofillBtn').addEventListener('click', () => runPanelAutofill(false));
 $('#pageActions').addEventListener('click', async e => {
   const b = e.target.closest('button[data-key]'); if (!b || !formScan?.tabId) return;
-  const r = await chrome.runtime.sendMessage({ type: 'page-action', tabId: formScan.tabId, key: b.dataset.key, frameId: +b.dataset.frame });
+  afAutoActive = !!$('#afAutoNext')?.checked;
+  const r = await chrome.runtime.sendMessage({ type: 'page-action', tabId: formScan.tabId, key: b.dataset.key, frameId: +b.dataset.frame, label: b.textContent.trim() });
   if (!r?.ok) toast('That button is no longer on the page'); else toast(`Clicked “${b.textContent}”`);
-  setTimeout(refreshForm, 1500);
+  setTimeout(refreshForm, 1200);
 });
 
 /* Saved logins created by Shortlist (per site) */
@@ -707,8 +989,9 @@ $('#profileForm').addEventListener('input', debounce(async () => {
 }, 500));
 
 $('#setWidget').addEventListener('change', e => { S.settings.widget = e.target.checked; save({ settings: S.settings }); });
-$('#setPos').addEventListener('change', e => { S.settings.widgetPos = e.target.value; save({ settings: S.settings }); });
+$('#setPos').addEventListener('change', e => { S.settings.widgetPos = e.target.value; delete S.settings.widgetXY; save({ settings: S.settings }); });
 $('#setTheme').addEventListener('change', e => { S.settings.theme = e.target.value; save({ settings: S.settings }); });
+$('#setNameFmt').addEventListener('change', e => { S.settings.resumeNameFmt = e.target.value; save({ settings: S.settings }); refreshForm(); });
 $('#setAI').addEventListener('change', e => { S.settings.useAI = e.target.checked; save({ settings: S.settings }); refreshAI(); });
 $('#wipe').addEventListener('click', async () => {
   if (!confirm('Delete your resume, profile, history and tailored resumes from this browser?')) return;
@@ -717,6 +1000,7 @@ $('#wipe').addEventListener('click', async () => {
 
 /* ---------------- Live updates ---------------- */
 const autoScan = debounce(() => { scan(); refreshForm(); }, 900);
+const autoFormRefresh = debounce(() => refreshForm(), 350);
 chrome.tabs.onActivated.addListener(() => autoScan());
 chrome.tabs.onUpdated.addListener((id, info, tab) => { if (tab.active && (info.status === 'complete' || info.url)) autoScan(); });
 chrome.runtime.onMessage.addListener(msg => {
@@ -724,12 +1008,18 @@ chrome.runtime.onMessage.addListener(msg => {
   if (msg?.type === 'job-detected' && msg.tabId === currentTabId && msg.job?.ok) {
     if (!job || job.url !== msg.job.url || job.description !== msg.job.description) setJob(msg.job);
   }
+  // Multi-step SPA form changed (e.g. user clicked Next on the webpage).
+  if (msg?.type === 'form-changed' && (msg.tabId === currentTabId || currentTabId == null)) {
+    autoFormRefresh();
+  }
 });
 chrome.storage.onChanged.addListener((ch, area) => {
   if (area === 'session' && ch.pendingAction?.newValue) { maybePending(); return; }
   if (area === 'local' && ch.applications) { renderTracker(); renderTrackRow(); }
   if (area !== 'local') return;
-  if (ch.profile && JSON.stringify(ch.profile.newValue) !== JSON.stringify(S.profile)) { S.profile = ch.profile.newValue || {}; fillProfileForm(); renderResume(); }
+  if (ch.profile && JSON.stringify(ch.profile.newValue) !== JSON.stringify(S.profile)) { S.profile = ch.profile.newValue || {}; fillProfileForm(); renderResume(); rescore(); }
+  if (ch.profileData) { S.profileData = ch.profileData.newValue || {}; rescore(); }
+  if (ch.tailored) { S.tailored = ch.tailored.newValue || {}; rescore(); }
 });
 
 /* An action requested from the floating card (e.g. "Generate AI insights") */
@@ -862,6 +1152,7 @@ if (location.hash === '#profile') showTab('profile');
 $('#setWidget').checked = S.settings.widget !== false;
 $('#setPos').value = S.settings.widgetPos || 'br';
 $('#setTheme').value = S.settings.theme || 'system';
+$('#setNameFmt').value = S.settings.resumeNameFmt || 'name_role';
 $('#setAI').checked = S.settings.useAI;
 renderHistory();
 await refreshAI();

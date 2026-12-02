@@ -14,7 +14,8 @@
     "tabs",
     "activeTab",
     "alarms",
-    "notifications"
+    "notifications",
+    "contextMenus"
   ],
   "host_permissions": [
     "<all_urls>"

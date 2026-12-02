@@ -112,7 +112,7 @@ var __shortlistExtract = __shortlistExtract || (() => {
     { host: /glassdoor\./, name: 'Glassdoor', desc: ['[class*="JobDetails_jobDescription"]', '#JobDescriptionContainer', '.jobDescriptionContent'], title: ['[data-test="job-title"]', 'h1'], company: ['[data-test="employer-name"]', '[class*="EmployerProfile_employerName"]'] },
     { host: /ashbyhq\.com/, name: 'Ashby', desc: ['[class*="_descriptionText"]', '.ashby-job-posting-right-pane'], title: ['h1'], company: [] },
     { host: /smartrecruiters\.com/, name: 'SmartRecruiters', desc: ['.job-sections', '[itemprop="description"]'], title: ['h1.job-title', 'h1'], company: [] },
-    { host: /wellfound\.com|angel\.co/, name: 'Wellfound', desc: ['[data-test="JobDescription"]', '[class*="description"]'], title: ['h1'], company: [] },
+    { host: /wellfound\.com|angel\.co/, name: 'Wellfound', desc: ['[data-test="JobDescription"]', '[class*="description"]'], title: ['h1'], company: ['a[href^="/company/"] h2', '[data-test="StartupResult"] a[href*="/company/"]', 'header a[href^="/company/"]', '[class*="companyName"]', 'a[href^="/company/"]'] },
     { host: /dice\.com/, name: 'Dice', desc: ['[data-testid="jobDescriptionHtml"]', '#jobdescSec'], title: ['h1'], company: ['[data-cy="companyNameLink"]'] },
     { host: /instahyre|hirist|cutshort|iimjobs|foundit|monster/, name: 'job board', desc: ['[class*="job-description"]', '[class*="jobDescription"]', '[class*="description"]'], title: ['h1'], company: [] },
     { host: /amazon\.jobs/, name: 'Amazon Jobs', desc: ['#job-detail-body', '.section'], title: ['h1.title', 'h1'], company: [] },
@@ -128,8 +128,8 @@ var __shortlistExtract = __shortlistExtract || (() => {
     { host: /zohorecruit|zoho\.com/, name: 'Zoho Recruit', desc: ['#spandesc', '.job-description', '[class*="jobdesc"]'], title: ['h1'], company: [] },
     { host: /internshala\.com/, name: 'Internshala', desc: ['.internship_details', '.text-container', '.about_company_text_container'], title: ['.heading_4_5.profile', '.profile', 'h1'], company: ['.company_name a', '.company_name'] },
     { host: /shine\.com|apna\.co|hirect\.in/, name: 'job board', desc: ['[class*="jobDescription"]', '[class*="job-description"]', '[class*="JobDescription"]'], title: ['h1'], company: [] },
-    { host: /workatastartup\.com|ycombinator\.com/, name: 'YC', desc: ['.prose', '[class*="description"]'], title: ['h1'], company: [] },
-    { host: /welcometothejungle|otta\.com/, name: 'Welcome to the Jungle', desc: ['[data-testid="job-section-description"]', '[class*="description"]'], title: ['h1', 'h2'], company: [] },
+    { host: /workatastartup\.com|ycombinator\.com/, name: 'YC', desc: ['.prose', '[class*="description"]'], title: ['h1'], company: ['.company-name', 'a[href*="/companies/"]'] },
+    { host: /welcometothejungle|otta\.com/, name: 'Welcome to the Jungle', desc: ['[data-testid="job-section-description"]', '[class*="description"]'], title: ['h1', 'h2'], company: ['[data-testid="job-company-name"]', 'a[href*="/companies/"]'] },
   ];
 
   // 2b) Generic: elements named like a job description on any careers site.
@@ -222,6 +222,67 @@ var __shortlistExtract = __shortlistExtract || (() => {
     return applyBtn || (urlJobish && titleJobish) || (heads >= 2 && (urlJobish || titleJobish));
   }
 
+  // Job boards & ATS platforms must NEVER be mistaken for the hiring company.
+  const JOB_BOARD_NAME = /^(wellfound(\s*\(formerly angellist talent\))?|angellist(\s*talent)?|linkedin|indeed(\.com)?|glassdoor|built\s*in|naukri(\.com)?|internshala|instahyre|hirist|cutshort|iimjobs|foundit|monster|dice|shine(\.com)?|apna|hirect|work at a startup|y\s*combinator|welcome to the jungle|otta|simplyhired|ziprecruiter|reed|totaljobs|seek|stepstone|greenhouse(\s*job\s*board)?|lever|workday|ashby(hq)?|smartrecruiters|workable|bamboohr|recruitee|teamtailor|personio|jobvite|icims|taleo|successfactors|zoho\s*recruit|rippling|jobs?|careers?|hiring|apply)$/i;
+  function validCompany(raw) {
+    const s = clean(raw || '').replace(/^\s*(?:at|@)\s+/i, '').trim();
+    if (!s || s.length < 2 || s.length > 80) return '';
+    if (JOB_BOARD_NAME.test(s)) return '';
+    return s;
+  }
+  function companyFromTitle() {
+    const t = clean(document.title || '').replace(/^\(\d+\)\s*/, '');
+    if (!t) return '';
+    // "Senior Engineer | Acme | LinkedIn" or "Senior Engineer - Acme | Wellfound"
+    const segs = t.split(/\s*[|·•—–]\s*|\s+-\s+/).map(s => s.trim()).filter(Boolean);
+    // Strip trailing job-board suffix if present.
+    while (segs.length > 1 && JOB_BOARD_NAME.test(segs[segs.length - 1])) segs.pop();
+    // Pattern: "<Role> at <Company>" in first segment (common on Wellfound, YC, BuiltIn)
+    if (segs[0]) {
+      const mAt = segs[0].match(/\s+at\s+([^|·—–()]{2,60})$/i);
+      if (mAt) { const c = validCompany(mAt[1]); if (c) return c; }
+      // LinkedIn: "<Company> hiring <Role> in ..."
+      const mHir = segs[0].match(/^([^|·—–()]{2,50})\s+hiring\s+/i);
+      if (mHir) { const c = validCompany(mHir[1]); if (c) return c; }
+    }
+    // Pattern: "<Role> | <Company>"
+    if (segs.length >= 2) {
+      const c = validCompany(segs[1]);
+      if (c) return c;
+    }
+    return '';
+  }
+  function companyFromUrl() {
+    const host = location.hostname.toLowerCase();
+    const path = location.pathname;
+    const unslug = slug => validCompany(decodeURIComponent(slug).replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()));
+    // Wellfound / YC: /company/<slug>/... or /companies/<slug>/...
+    let m = path.match(/^\/(?:company|companies)\/([^/?#]+)/i);
+    if (m) return unslug(m[1]);
+    // Lever / Ashby / SmartRecruiters: /<company-slug>/<job-id>
+    if (/(?:jobs\.)?(?:lever\.co|ashbyhq\.com|smartrecruiters\.com)$/i.test(host)) {
+      m = path.match(/^\/([^/?#]+)\/[^/?#]+/);
+      if (m && !/^(jobs|postings|apply|careers)$/i.test(m[1])) return unslug(m[1]);
+    }
+    // Subdomain ATS: <company>.myworkdayjobs.com, <company>.bamboohr.com, <company>.recruitee.com, etc.
+    m = host.match(/^([a-z0-9-]+)\.(?:myworkdayjobs|bamboohr|recruitee|teamtailor|workable|jobs\.personio)\./i);
+    if (m && !/^(www|jobs|careers|apply|boards|wd\d+)$/i.test(m[1])) return unslug(m[1]);
+    return '';
+  }
+  function companyFromDescription(desc) {
+    const head = (desc || '').slice(0, 1200);
+    // "About Acme" heading (excluding generic headings)
+    const mAbout = head.match(/(?:^|\n)\s*About\s+([A-Z][A-Za-z0-9&.'-]*(?:\s+[A-Z][A-Za-z0-9&.'-]*){0,3})\s*(?:\n|:)/);
+    if (mAbout && !/^(Us|The\s+(?:Role|Job|Company|Team|Position|Opportunity)|You|This\s+(?:Role|Job|Position))$/i.test(mAbout[1].trim())) {
+      const c = validCompany(mAbout[1]);
+      if (c) return c;
+    }
+    // "At Acme, we..." / "Join Acme, where..."
+    const mAt = head.match(/\b(?:At|Join)\s+([A-Z][A-Za-z0-9&.'-]*(?:\s+[A-Z][A-Za-z0-9&.'-]*){0,2}),\s+(?:we|our|you)\b/);
+    if (mAt) { const c = validCompany(mAt[1]); if (c) return c; }
+    return '';
+  }
+
   // opts.auto = called by the on-page card (automatic): ignore text selections, which only count on Re-scan.
   return function extract(opts = {}) {
     if (!document.body) return { ok: false };
@@ -233,8 +294,9 @@ var __shortlistExtract = __shortlistExtract || (() => {
     if (!job) job = fromJsonLd();
     const site = fromSite();
     if (site) {
-      if (!job || site.description.length > job.description.length * 1.25) job = { ...site, title: site.title || job?.title, company: site.company || job?.company, location: site.location || job?.location };
-      else { job.title ||= site.title; job.company ||= site.company; }
+      const siteCo = validCompany(site.company), jobCo = validCompany(job?.company);
+      if (!job || site.description.length > job.description.length * 1.25) job = { ...site, title: site.title || job?.title, company: siteCo || jobCo, location: site.location || job?.location };
+      else { job.title ||= site.title; job.company = jobCo || siteCo; job.location ||= site.location; }
     }
     if (!job) {
       // Cheap gate before the DOM-wide scans, so normal pages cost ~nothing.
@@ -250,7 +312,8 @@ var __shortlistExtract = __shortlistExtract || (() => {
         job.company ||= parts[1];
       }
     }
-    const company =job.company || document.querySelector('meta[property="og:site_name"]')?.content || '';
+    const ogSite = validCompany(document.querySelector('meta[property="og:site_name"]')?.content || '');
+    const company = validCompany(job.company) || companyFromTitle() || companyFromUrl() || companyFromDescription(job.description) || ogSite || '';
     return {
       ok: true, url: location.href, pageTitle: document.title,
       title: clean(job.title || document.title).slice(0, 160),
