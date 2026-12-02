@@ -408,16 +408,23 @@ function renderFieldChecklist() {
 function renderForm() {
   const f = formScan || { kind: 'none', actions: [], fields: [] };
   const [title, hint, btn] = KIND[f.kind] || KIND.none;
-  $('#formKind').className = 'form-kind ' + f.kind;
-  $('#formKindText').textContent = title + (f.kind === 'application' && f.empty ? ` · ${f.empty} empty field${f.empty === 1 ? '' : 's'}` : '');
+  const offerSignup = f.kind === 'signin' && !f.account && !!f.signupAction;
+  $('#formKind').className = 'form-kind ' + (offerSignup ? 'signup' : f.kind);
+  $('#formKindText').textContent = offerSignup
+    ? 'No saved account yet'
+    : title + (f.kind === 'application' && f.empty ? ` · ${f.empty} empty field${f.empty === 1 ? '' : 's'}` : '');
   $('#formHost').textContent = f.host || '';
-  $('#formHint').textContent = f.kind === 'signin' ? (f.account ? `Uses your saved login (${f.account.email || 'email'}).` : 'No saved login for this site yet — fills your email only.') : hint;
+  $('#formHint').textContent = offerSignup
+    ? `No login saved for this site — click below to open “${f.signupAction.label}” and autofill your details + a strong password.`
+    : f.kind === 'signin'
+      ? (f.account ? `Uses your saved login (${f.account.email || 'email'}).` : 'No saved login for this site yet — fills your email only.')
+      : hint;
   renderFieldChecklist();
   const b = $('#autofillBtn');
   const fields = f.fields || [];
   const selCount = fields.filter(fld => afSelected.get(fld.id) ?? fld.checked).length;
-  b.lastChild.textContent = ' ' + (f.kind === 'application' && fields.length ? `Autofill ${selCount} field${selCount === 1 ? '' : 's'}` : btn);
-  b.disabled = f.kind === 'none' || (fields.length > 0 && selCount === 0);
+  b.lastChild.textContent = ' ' + (offerSignup ? 'Create account & autofill' : f.kind === 'application' && fields.length ? `Autofill ${selCount} field${selCount === 1 ? '' : 's'}` : btn);
+  b.disabled = !offerSignup && (f.kind === 'none' || (fields.length > 0 && selCount === 0));
   const acts = f.actions || [];
   $('#pageActionsWrap').hidden = !acts.length;
   $('#pageActions').innerHTML = acts.slice(0, 6).map((a, i) => `<button class="btn small ${a.primary && i === acts.findIndex(x => x.primary) ? 'primary' : ''}" data-key="${esc(a.key)}" data-frame="${a.frameId}">${esc(a.label)}</button>`).join('');
@@ -449,10 +456,40 @@ $('#autofillBtn').addEventListener('click', async () => {
   const t = await activeTab();
   if (!t || !/^https?:/.test(t.url || '')) return toast('Open an application form first');
   if (!S.profile.email) toast('Tip: add your email in Profile so it can be filled', 3000);
-  const btn = $('#autofillBtn'); busy(btn, true, 'Filling…');
+  const btn = $('#autofillBtn');
   const note = $('#autofillStatus');
+  const offerSignup = formScan?.kind === 'signin' && !formScan?.account && !!formScan?.signupAction;
+
+  if (offerSignup) {
+    busy(btn, true, `Opening ${formScan.signupAction.label}…`);
+    try {
+      await chrome.runtime.sendMessage({ type: 'page-action', tabId: t.id, key: formScan.signupAction.key, frameId: formScan.signupAction.frameId ?? 0 });
+      // Wait for the sign-up form to appear (SPA or page redirect) and auto-fill it automatically.
+      let ready = false;
+      for (let i = 0; i < 12; i++) {
+        await new Promise(r => setTimeout(r, 500));
+        const sc = await chrome.runtime.sendMessage({ type: 'form-scan', tabId: t.id }).catch(() => null);
+        if (sc?.kind === 'signup') { formScan = { ...sc, tabId: t.id }; ready = true; break; }
+      }
+      if (!ready) {
+        note.textContent = `Clicked “${formScan.signupAction.label}”. Once the sign-up form loads, click Autofill.`;
+        note.hidden = false;
+        busy(btn, false);
+        return refreshForm();
+      }
+      busy(btn, true, 'Filling sign-up form…');
+    } catch (e) {
+      note.textContent = e.message || 'Could not open sign-up form';
+      note.hidden = false;
+      busy(btn, false);
+      return refreshForm();
+    }
+  } else {
+    busy(btn, true, 'Filling…');
+  }
+
   const fields = formScan?.fields || [];
-  const selectedIds = fields.length ? fields.filter(fld => afSelected.get(fld.id) ?? fld.checked).map(fld => fld.id) : null;
+  const selectedIds = !offerSignup && fields.length ? fields.filter(fld => afSelected.get(fld.id) ?? fld.checked).map(fld => fld.id) : null;
   const overwrite = $('#afOverwrite').checked;
   try {
     const r = await chrome.runtime.sendMessage({ type: 'autofill', tabId: t.id, selectedIds, overwrite });

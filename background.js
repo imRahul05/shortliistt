@@ -156,9 +156,10 @@ async function scanTab(tabId) {
   frames.sort((a, b) => RANK[b.kind] - RANK[a.kind] || b.empty - a.empty);
   const best = frames[0] || { kind: 'none', actions: [], fields: [], host: '' };
   const actions = frames.flatMap(f => (f.actions || []).map(a => ({ ...a, frameId: f.frameId })));
+  const signupAction = actions.find(a => a.isSignup) || null;
   const fields = frames.flatMap(f => (f.fields || []).map(fld => ({ ...fld, frameId: f.frameId })));
   const acc = accounts[best.host];
-  return { ...best, actions, fields, tailoredResume: resMeta.tailored, terms: frames.some(f => f.terms), account: acc ? { email: acc.email, at: acc.at } : null };
+  return { ...best, actions, signupAction, fields, tailoredResume: resMeta.tailored, terms: frames.some(f => f.terms), account: acc ? { email: acc.email, at: acc.at } : null };
 }
 
 async function autofillTab(tabId, opts = {}) {

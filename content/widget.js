@@ -197,6 +197,7 @@
       confirmNote = ''; render(state, lastJob); renderConfirm();
     }
     if (a === 'fill') runAutofill();
+    if (a === 'goto-signup' && form?.signupAction) runSignupFlow(form.signupAction);
     if (a === 'act') {
       const act = form?.actions?.find(x => x.key === el.dataset.key);
       if (!act) return;
@@ -230,22 +231,48 @@
       W.innerHTML = `<button class="pill" data-a="expand" title="Shortlist — ${esc(KIND_TEXT[form.kind] || 'Autofill')}"><span class="mark">${ICON.mark}</span>Autofill</button>`;
       return;
     }
+    const offerSignup = form.kind === 'signin' && !form.account && !!form.signupAction;
     const prim = form.actions.filter(x => x.primary).slice(0, 2);
-    const sec = form.actions.filter(x => !x.primary && x.label.length < 22).slice(0, 1);
-    const fillLabel = form.kind === 'signin' ? 'Fill login' : 'Autofill';
-    const sub = form.kind === 'signup' ? (form.account ? 'Your saved login for this site will be used.' : 'Fills your name and email, plus a strong password saved in Shortlist.')
+    const sec = form.actions.filter(x => !x.primary && !x.isSignup && x.label.length < 22).slice(0, 1);
+    const fillLabel = form.kind === 'signin' ? (form.account ? 'Fill login' : 'Fill email') : 'Autofill';
+    const heading = offerSignup ? 'No saved account yet' : KIND_TEXT[form.kind];
+    const sub = offerSignup
+      ? `No login saved for this site — click below to open “${esc(form.signupAction.label)}” and autofill your details + a strong password.`
+      : form.kind === 'signup' ? (form.account ? 'Your saved login for this site will be used.' : 'Fills your name and email, plus a strong password saved in Shortlist.')
       : form.kind === 'signin' ? (form.account ? `Saved login: ${esc(form.account.email || 'available')}` : 'No saved login for this site yet.')
       : `${form.empty} empty field${form.empty === 1 ? '' : 's'}${form.files ? ' · resume upload' : ''}`;
+    const mainBtns = offerSignup
+      ? `<div class="btns"><button class="btn" data-a="goto-signup">${ICON.bolt} Sign up &amp; fill</button><button class="btn ghost" data-a="fill">${fillLabel}</button></div>`
+      : `<div class="btns"><button class="btn" data-a="fill">${ICON.bolt} ${fillLabel}</button>${prim[0] ? `<button class="btn ghost" data-a="act" data-key="${prim[0].key}" title="Clicks this button on the page">${esc(prim[0].label)}</button>` : `<button class="btn ghost" data-a="open">Open Shortlist</button>`}</div>
+        ${prim[1] || sec[0] ? `<div class="btns" style="margin-top:6px">${[prim[1], sec[0]].filter(Boolean).map(x => `<button class="btn ghost" data-a="act" data-key="${x.key}">${esc(x.label)}</button>`).join('')}</div>` : ''}`;
     W.innerHTML = `<div class="card">
       <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span><button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide on this page">${ICON.x}</button></div>
       <div class="body">
-        <div class="job">${KIND_TEXT[form.kind]}</div>
+        <div class="job">${heading}</div>
         <div class="sub">${esc(form.host)}</div>
         <p class="muted" style="margin-top:8px;font-size:12px">${sub}</p>
-        <div class="btns"><button class="btn" data-a="fill">${ICON.bolt} ${fillLabel}</button>${prim[0] ? `<button class="btn ghost" data-a="act" data-key="${prim[0].key}" title="Clicks this button on the page">${esc(prim[0].label)}</button>` : `<button class="btn ghost" data-a="open">Open Shortlist</button>`}</div>
-        ${prim[1] || sec[0] ? `<div class="btns" style="margin-top:6px">${[prim[1], sec[0]].filter(Boolean).map(x => `<button class="btn ghost" data-a="act" data-key="${x.key}">${esc(x.label)}</button>`).join('')}</div>` : ''}
+        ${mainBtns}
         ${formNote ? `<div class="note">${formNote}</div>` : ''}
       </div></div>`;
+  }
+  async function runSignupFlow(act) {
+    // Remember intent across full-page redirects (e.g. Workday/iCIMS /login -> /register).
+    try { sessionStorage.setItem('shortlist-auto-signup', JSON.stringify({ host: location.hostname, at: Date.now() })); } catch {}
+    formNote = `<span class="spin"></span>Opening “${esc(act.label)}”…`;
+    renderForm();
+    await send({ type: 'page-action', key: act.key, frameId: act.frameId });
+    // Poll for SPA form switch to signup and auto-fill immediately once it appears.
+    for (let i = 0; i < 10; i++) {
+      await new Promise(r => setTimeout(r, 500));
+      const r = await send({ type: 'form-scan' });
+      if (r && r.kind === 'signup') {
+        try { sessionStorage.removeItem('shortlist-auto-signup'); } catch {}
+        form = r; formSig = '';
+        await runAutofill();
+        return;
+      }
+    }
+    formSig = ''; scheduleForm(400);
   }
   async function runAutofill() {
     formNote = '<span class="spin"></span>Filling…'; renderForm();
@@ -277,10 +304,20 @@
     if (!r || r.kind === 'none' || lastHash) { if (form && !lastHash) { form = null; hide(); } return; }
     // Only show on job-related pages (avoid every login page on the web), or when a resume upload is present.
     if (!jobContext && !(r.kind === 'application' && r.files)) return;
-    const sig = r.kind + '|' + r.actions.map(x => x.label).join(',') + '|' + r.empty;
+    const sig = r.kind + '|' + r.actions.map(x => x.label).join(',') + '|' + r.empty + '|' + (r.signupAction?.label || '');
     if (sig === formSig) return;
     formSig = sig; form = r;
     renderForm();
+    // Complete pending "Sign up & fill" flow after a full-page redirect to the sign-up page.
+    if (r.kind === 'signup') {
+      try {
+        const pending = JSON.parse(sessionStorage.getItem('shortlist-auto-signup') || 'null');
+        if (pending && pending.host === location.hostname && Date.now() - pending.at < 25000) {
+          sessionStorage.removeItem('shortlist-auto-signup');
+          runAutofill();
+        }
+      } catch {}
+    }
   }
   const scheduleForm = ms => { clearTimeout(formTimer); formTimer = setTimeout(runForm, ms); };
 
