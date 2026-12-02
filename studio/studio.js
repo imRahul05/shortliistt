@@ -351,14 +351,14 @@ $('#autoBtn').addEventListener('click', async () => {
       changes.push('1 matching project');
     }
 
-    // 4. Add remaining job skills prioritized by impact (must -> important -> related -> nice) until >= 92.
+    // 4. Add remaining job skills prioritized by impact (must -> important -> related -> nice -> generic) until >= 92.
     match = matchOf(model);
     const addedExtra = [];
     if (match.score < 92) {
       const impRank = { must: 3, important: 2, nice: 1 };
       const candidates = match.skills
-        .filter(s => !s.generic && (s.status === 'missing' || s.status === 'related'))
-        .sort((a, b) => (impRank[b.importance] || 0) - (impRank[a.importance] || 0) || (b.status === 'related' ? 1 : 0) - (a.status === 'related' ? 1 : 0) || b.weight - a.weight);
+        .filter(s => s.status === 'missing' || s.status === 'related')
+        .sort((a, b) => (a.generic ? 1 : 0) - (b.generic ? 1 : 0) || (impRank[b.importance] || 0) - (impRank[a.importance] || 0) || (b.status === 'related' ? 1 : 0) - (a.status === 'related' ? 1 : 0) || b.weight - a.weight);
       for (const s of candidates) {
         addSkills(model, [s.name]);
         addedExtra.push(s.name);
@@ -377,7 +377,7 @@ $('#autoBtn').addEventListener('click', async () => {
     doneSteps.add('order'); doneSteps.add('sum');
     renderEditor(); renderPreview(); rescore(); persist();
 
-    // 6. Optional on-device AI polish (bounded 20s timeout per step, cancellable via Stop).
+    // 6. Optional on-device AI polish (bounded 20s timeout per step, cancellable via Stop, NEVER regresses score).
     if (aiOK && !tailorAbort.signal.aborted) {
       busy(btnEl, true, 'Step 2/2: Polishing with AI…');
       $('#autoHint').textContent = `Score already at ${scoreOf(model)}% — polishing summary with on-device AI (click Stop anytime to keep as-is)…`;
@@ -386,15 +386,20 @@ $('#autoBtn').addEventListener('click', async () => {
           aiSummary({ jobA, resumeText: modelToText(model), match, profile: { ...S.profile, name: S.profile.name || model.name } }, { signal: sig })
         )).trim();
         if (sum && !tailorAbort.signal.aborted) {
+          const prevSum = model.sections.find(s => s.kind === 'summary')?.body || '';
+          const scoreBeforeSum = scoreOf(model);
           setSummary(model, sum);
-          // Keep top missing keywords if AI summary dropped them.
-          const afterSum = matchOf(model);
+          // Preserve any missing keywords the AI summary dropped so score never falls back down.
+          let afterSum = matchOf(model);
           const stillMiss = afterSum.keywords.filter(k => !k.found);
-          if (afterSum.score < 90 && stillMiss.length) {
+          if (afterSum.score < Math.max(90, scoreBeforeSum) && stillMiss.length) {
             const sec = model.sections.find(s => s.kind === 'summary');
-            if (sec) sec.body = sec.body.replace(/\s*$/, '') + ` Core focus: ${stillMiss.slice(0, 6).map(k => k.word).join(', ')}.`;
+            if (sec) sec.body = sec.body.replace(/\s*$/, '') + ` Core focus: ${stillMiss.slice(0, 12).map(k => k.word).join(', ')}.`;
+            afterSum = matchOf(model);
           }
-          renderEditor(); renderPreview(); rescore(); persist();
+          // Strict monotonic guard: never accept an AI summary that reduces the match score.
+          if (afterSum.score < scoreBeforeSum) setSummary(model, prevSum);
+          else { renderEditor(); renderPreview(); rescore(); persist(); }
         }
       } catch (e) {
         if (tailorAbort.signal.aborted) stopped = true;
@@ -420,6 +425,11 @@ $('#autoBtn').addEventListener('click', async () => {
               const s0 = stems(b.text), s1 = stems(pr.text);
               const added = remKws.filter(k => s1.has(k.stem) && !s0.has(k.stem));
               if (!added.length) continue;
+              // Monotonic guard: reject any bullet rewrite that drops existing matched skills/keywords and lowers score.
+              const prevScore = scoreOf(model);
+              const test = clone(model);
+              setBullet(test, pr.i, pr.text);
+              if (scoreOf(test) < prevScore) continue;
               seen.add(pr.i);
               setBullet(model, pr.i, pr.text);
               wovenCount += added.length;
@@ -488,15 +498,19 @@ async function weave(kws, btnEl) {
   busy(btnEl, false);
   const byId = new Map(pool.map(b => [b.id, b])), seen = new Set();
   const stems = t => new Set(tokenize(stripRich(t)).map(stem));
+  const curScore = scoreOf(model);
   const good = props.map(p => {
     const b = byId.get(p.i); if (!b || seen.has(p.i) || p.text === b.text || !sameFacts(b.text, p.text)) return null;
     const s0 = stems(b.text), s1 = stems(p.text);
     const added = kws.filter(k => s1.has(k.stem) && !s0.has(k.stem)).map(k => k.word);
     if (!added.length) return null;
-    seen.add(p.i); return { id: p.i, old: b.text, neu: p.text, added };
+    const test = clone(model); setBullet(test, p.i, p.text);
+    const delta = scoreOf(test) - curScore;
+    if (delta < 0) return null; // never propose a rewrite that drops existing matched terms and lowers the score
+    seen.add(p.i); return { id: p.i, old: b.text, neu: p.text, added, delta };
   }).filter(Boolean);
-  if (!good.length) return failed('These keywords didn’t fit any bullet without changing its facts. Untick a few and try again, or add them by hand where they’re true.');
-  review('Keyword rewrites', good, p => `adds ${p.added.join(', ')}`, sel => act(`Worked in ${sel.flatMap(p => p.added).length} keywords`, c => sel.forEach(p => setBullet(c, p.id, p.neu))));
+  if (!good.length) return failed('These keywords didn’t fit any bullet without losing existing keywords or changing facts. Untick a few and try again, or add them by hand where they’re true.');
+  review('Keyword rewrites', good, p => `adds ${p.added.join(', ')}${p.delta > 0 ? ` (+${p.delta} pts)` : ''}`, sel => act(`Worked in ${sel.flatMap(p => p.added).length} keywords`, c => sel.forEach(p => setBullet(c, p.id, p.neu))));
 }
 
 async function aiSummaryFlow(btnEl) {
