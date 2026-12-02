@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/imRahul05/shortliistt/security/advisories/new
+    about: Privately report a security or privacy vulnerability (please do not use public issues).
+  - name: Commercial Licensing & Permissions
+    url: https://github.com/imRahul05/shortliistt/blob/main/COMMERCIAL.md
+    about: Read additional permissions and how to request a commercial license.
+  - name: Contributing Guidelines
+    url: https://github.com/imRahul05/shortliistt/blob/main/CONTRIBUTING.md
+    about: Read our local-first architecture rules and PR guidelines before contributing.

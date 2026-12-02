@@ -10,6 +10,10 @@ In addition to the license, the licensor grants this permission: **using the off
 
 For a commercial license, redistribution, a fork, or using parts of this code in another product, open an issue at [github.com/imRahul05/shortliistt/issues](https://github.com/imRahul05/shortliistt/issues) to request permission. Permission is only valid in writing from the licensor.
 
-## Contributions
+## Contributions (Additional permission for contributors)
 
-Pull requests are welcome. By submitting a contribution you agree that it may be used, modified and licensed by the licensor as part of Shortlist under any terms, including PolyForm Strict.
+Pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+
+In addition to the license, the licensor grants this limited permission: **you may fork this repository on GitHub and make local modifications solely for the purpose of developing, testing, and submitting a Pull Request back to `imRahul05/shortliistt`**. This permission does not permit distributing, publishing, or shipping your fork or any derivative work (including uploading to an extension store or offering it as a separate project).
+
+By submitting a contribution you agree that it may be used, modified and licensed by the licensor as part of Shortlist under any terms, including PolyForm Strict.

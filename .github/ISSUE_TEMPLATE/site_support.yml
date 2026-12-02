@@ -1,0 +1,32 @@
+name: Job Site / Autofill Support
+description: Report a job board or ATS form where job detection or autofill did not work as expected
+title: "fix(site): "
+labels: ["bug", "site-support"]
+body:
+  - type: input
+    id: site_url
+    attributes:
+      label: Job Board / ATS Name & Example URL
+      placeholder: "e.g., Workday / Lever / Ashby / Wellfound — https://..."
+    validations:
+      required: true
+
+  - type: dropdown
+    id: issue_type
+    attributes:
+      label: What didn't work?
+      options:
+        - Job description / title / company not detected (or wrong company name)
+        - Floating score card appeared on a non-job page (false positive)
+        - Application form not detected for autofill
+        - Specific form field (dropdown, file upload, checkbox, Q&A) failed to fill
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Details & Expected Behavior
+      description: Describe what Shortlist detected vs. what is actually on the page.
+    validations:
+      required: true

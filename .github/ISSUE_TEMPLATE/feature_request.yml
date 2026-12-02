@@ -1,0 +1,36 @@
+name: Feature Request
+description: Suggest a new capability or enhancement for Shortlist
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Shortlist is **100% local, zero-backend, and privacy-first**. Feature proposals that fit this local-first architecture are very welcome!
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What workflow friction or missing capability does this solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How should this work for the user?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: local_check
+    attributes:
+      label: Can this work 100% locally in Chrome (no backend / API keys)?
+      options:
+        - Yes — rule-based / local browser logic
+        - Yes — using Chrome's built-in Gemini Nano AI
+        - Not sure — needs discussion
+    validations:
+      required: true

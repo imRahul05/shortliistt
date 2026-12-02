@@ -133,11 +133,18 @@ The landing page lives in `website/` (Next.js + Tailwind + Geist). Deploy on Ver
 * Click a red (missing) skill in the Match tab if you really have it. It's added to your profile skills and the score updates.
 * Set **Years of experience** in Profile if the value computed from your resume dates is off.
 
+## Contributing, Changelog & Security
+- **Contributing:** Pull requests are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR to keep the codebase clean, local-first, and dependency-free.
+- **Changelog:** See [CHANGELOG.md](CHANGELOG.md) for a detailed history of every merged PR and release (updated automatically on merge).
+- **Security:** Report vulnerabilities privately via [SECURITY.md](SECURITY.md) — please do not open public issues for security bugs.
+- **Code of Conduct:** All contributors follow our [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## License
 Copyright © 2026 Rahul Kumar. Shortlist is **source-available** under the [PolyForm Strict License 1.0.0](LICENSE.md):
 
 - ✅ Read the code, install the released extension and use it for non-commercial purposes, including your own job search (see [additional permission](COMMERCIAL.md)).
-- ❌ No modifying, building on, redistributing or re-publishing it, including forks, clones and store uploads, without written permission.
+- ✅ Fork and make local edits solely to submit a Pull Request back to this repository (see [COMMERCIAL.md](COMMERCIAL.md) and [CONTRIBUTING.md](CONTRIBUTING.md)).
+- ❌ No copying, modifying, building on, redistributing or re-publishing it, including public forks/clones and store uploads, without written permission.
 
 Commercial licensing or other permissions: see [COMMERCIAL.md](COMMERCIAL.md). Bundled third-party components keep their own licenses: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
