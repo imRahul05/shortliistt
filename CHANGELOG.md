@@ -6,7 +6,14 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
-_No unreleased changes yet._
+
+### Documentation
+- **Add contributing guidelines, security policy, templates & automated PR/Wiki/release changelog** ([#22](https://github.com/imRahul05/shortliistt/pull/22)) — by @imRahul05 (`CI`, `Docs`)
+  - **Contributing Guidelines (`CONTRIBUTING.md`) & License Clarification (`COMMERCIAL.md`)**: Defines clean-code invariants (100% local, zero-bundler ES modules, self-contained autofill scripts, deterministic scoring), local Chrome testing steps, PR conventions, and explicitly permits temporary GitHub forks strictly for submitting PRs while preserving PolyForm Strict 1.0.0 anti-copy/anti-redistribution protections.
+  - **Security Policy (`SECURITY.md`) & Code of Conduct (`CODE_OF_CONDUCT.md`)**: Adds private vulnerability reporting guidelines (GitHub Security Advisories), supported version scope, and Contributor Covenant v2.1 to bring GitHub Community Standards to 100%.
+  - **Issue & PR Templates + Release Notes Config**: Adds YAML issue forms (`bug_report.yml`, `feature_request.yml`, `site_support.yml`, `config.yml`), `.github/pull_request_template.md` with a `Changelog Highlights` section, and `.github/release.yml` for categorized release notes.
+  - **Detailed `CHANGELOG.md`**: Backfilled with the full release history from `v1.0.1` through `v1.0.15` in Keep-a-Changelog format.
+  - **Automated PR Changelog, GitHub Wiki & Release Announcements**: Adds `.github/workflows/changelog.yml` and `.github/scripts/update-changelog.mjs` to automatically record every merged PR in `CHANGELOG.md` and sync `Home.md` / `Changelog.md` to the GitHub Wiki (once initialized), plus enhances `.github/workflows/release.yml` to stamp releases into `CHANGELOG.md`, publish rich release notes, and link GitHub Discussions `Announcements` when Discussions is enabled.
 
 ---
 
