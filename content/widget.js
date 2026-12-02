@@ -255,7 +255,7 @@
       return;
     }
     const missing = r.missing.slice(0, 4);
-    pageApplyAct = findApplyButton();
+    pageApplyAct = r.app?.status === 'applied' ? null : findApplyButton();
     const formPill = form ? `<button class="head-pill" data-a="show-form" style="color:var(--good);background:var(--goodbg)" title="Back to application autofill">Autofill</button>` : '';
     W.innerHTML = `<div class="card">
       <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span>${formPill}
@@ -295,6 +295,7 @@
       render(state, lastJob);
       await send({ type: 'page-action', key: act.key, frameId: 0, label: `Click ${act.label}` });
       setTimeout(() => { formSig = ''; scheduleForm(350); }, 350);
+      setTimeout(() => { if (/auto-filling next step/.test(aiHtml)) { aiHtml = ''; if (!form && state && lastJob) render(state, lastJob); } }, 4000);
     }
     if (a === 'applied' && lastJob) {
       const app = await send({ type: 'track', job: lastJob, patch: { status: 'applied' } });
@@ -545,7 +546,7 @@
     const sig = r.kind + '|' + r.actions.map(x => x.label).join(',') + '|' + r.empty + '|' + (r.fields || []).map(f => f.label + ':' + f.status).join(',') + '|' + (r.signupAction?.label || '') + '|' + (hasCL ? 'cl' : '');
     if (sig === formSig) return;
     const isNewStep = !form || form.stepName !== r.stepName || (form.fields || []).map(f => f.label).join(',') !== (r.fields || []).map(f => f.label).join(',');
-    formSig = sig; form = r;
+    formSig = sig; form = r; aiHtml = '';
     if (isNewStep) { formFilledFields = null; formNote = ''; preferScore = false; dismissTailorSwap = false; }
     rerenderCurrent();
     // Notify an open side panel so its Apply checklist auto-updates on multi-step SPA forms.
@@ -573,6 +574,48 @@
   }
   const scheduleForm = ms => { clearTimeout(formTimer); formTimer = setTimeout(runForm, ms); };
 
+  /* ---------- Auto-learn reusable structured profile fields when the user types them manually ---------- */
+  const LEARN_RULES = [
+    ['noticePeriod', /months of notice|notice period|serving notice|notice\s*\(?(?:days|months)\)?/i],
+    ['currentSalary', /current (ctc|salary|compensation)/i],
+    ['expectedSalary', /expected (ctc|salary|compensation)|desired salary|salary expectation/i],
+    ['phone', /phone|mobile|contact number|\btel\b/i],
+    ['linkedin', /linkedin/i],
+    ['github', /github/i],
+    ['portfolio', /website|portfolio|personal (site|url)/i],
+    ['currentCompany', /current (company|employer)/i],
+    ['targetTitle', /current (job )?title|designation|current role/i],
+    ['jobSource', /where did you (see|hear|find)|how did you hear|referral source/i],
+  ];
+  const learnedSent = new Set();
+  document.addEventListener('change', async e => {
+    if (!alive || !form || !e.isTrusted) return;
+    const el = e.target;
+    if (!el || !/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return;
+    const type = (el.type || '').toLowerCase();
+    if (['password', 'checkbox', 'radio', 'file', 'hidden', 'submit', 'button'].includes(type)) return;
+    const val = (el.tagName === 'SELECT' ? (el.options[el.selectedIndex]?.text || el.value) : el.value || '').trim();
+    if (!val || val.length > 80) return;
+    const fid = el.getAttribute('data-shortlist-field') || '';
+    const scanned = (form.fields || []).find(f => f.id === fid);
+    const lbl = (scanned?.label || el.getAttribute('aria-label') || el.placeholder || el.name || '').toLowerCase();
+    let fieldKey = null;
+    for (const [k, re] of LEARN_RULES) { if (re.test(lbl)) { fieldKey = k; break; } }
+    if (fieldKey) {
+      const dedupe = fieldKey + '|' + val;
+      if (!learnedSent.has(dedupe)) {
+        learnedSent.add(dedupe);
+        const r = await send({ type: 'learn-profile-field', field: fieldKey, value: val });
+        if (r?.saved && form) {
+          formNote = `✓ Saved <b>${esc(r.label)}</b> (“${esc(r.value)}”) to Profile for future autofills.`;
+          renderForm();
+        }
+      }
+    }
+    // Refresh live form progress after the user manually edits a field.
+    scheduleForm(450);
+  }, true);
+
   /* ---------- "Thank you for applying" detection -> mark the job as applied ---------- */
   const CONFIRM_RE = /(thank(s| you) for (applying|your (application|interest))|your application (was|has been) (sent|submitted|received)|application (submitted|received|sent)( successfully)?|we('|’)ve received your application|you('|’)ve applied|successfully applied)/i;
   let confirmedUrl = '', confirmNote = '', lastConfirmCheck = 0;
@@ -584,14 +627,17 @@
     t.innerHTML = confirmNote;
   }
   async function checkConfirmation() {
-    if (!alive || confirmedUrl === location.href || Date.now() - lastConfirmCheck < 2500) return;
-    if (!(ATS_HOST.test(location.hostname) || JOB_BOARD.test(location.hostname) || JOBISH_URL.test(location.pathname + location.search))) return;
+    if (!alive || confirmedUrl === location.href || Date.now() - lastConfirmCheck < 1500) return;
+    if (!(lastHash || form || ATS_HOST.test(location.hostname) || JOB_BOARD.test(location.hostname) || JOBISH_URL.test(location.pathname + location.search))) return;
     lastConfirmCheck = Date.now();
     // Look at headings, dialogs and short status messages only — not the whole page.
     const spots = [...document.querySelectorAll('h1,h2,h3,[role=dialog],[role=alert],[role=status],[aria-live],.artdeco-modal,[data-automation-id*="ongratulations" i],[class*="confirmation" i],[class*="success" i]')].slice(0, 60);
     const hit = spots.some(el => { const t = (el.innerText || '').slice(0, 400); return t && CONFIRM_RE.test(t); });
     if (!hit) return;
     confirmedUrl = location.href;
+    aiHtml = '';
+    form = null;
+    formSig = '';
     const r = await send({ type: 'applied-confirmation', job: lastHash ? lastJob : null });
     if (r?.ok) {
       const a = r.app;
@@ -600,6 +646,8 @@
       if (!lastJob) lastJob = a;
       renderConfirm();
       setTimeout(() => { if (confirmNote) { confirmNote = ''; renderConfirm(); } }, 12000);
+    } else if (lastHash && state) {
+      rerenderCurrent();
     }
   }
 

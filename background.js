@@ -384,6 +384,22 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const formTab = msg?.tabId ?? tabId;
   if (msg?.type === 'form-scan' && formTab != null) { scanTab(formTab).then(reply, e => reply({ kind: 'none', error: e.message })); return true; }
   if (msg?.type === 'form-changed' && tabId != null) { chrome.runtime.sendMessage({ type: 'form-changed', tabId }).catch(() => {}); return; }
+  if (msg?.type === 'learn-profile-field' && msg.field && typeof msg.value === 'string') {
+    (async () => {
+      const ALLOWED = new Set(['noticePeriod', 'currentSalary', 'expectedSalary', 'phone', 'location', 'currentCompany', 'targetTitle', 'linkedin', 'github', 'portfolio', 'jobSource']);
+      const LABELS = { noticePeriod: 'Notice period', currentSalary: 'Current CTC', expectedSalary: 'Expected CTC', phone: 'Phone', location: 'Location', currentCompany: 'Current company', targetTitle: 'Target title', linkedin: 'LinkedIn', github: 'GitHub', portfolio: 'Portfolio', jobSource: 'Job source' };
+      const val = msg.value.trim().slice(0, 80);
+      if (!ALLOWED.has(msg.field) || !val) return reply({ saved: false });
+      const { profile = {} } = await chrome.storage.local.get('profile');
+      const prev = String(profile[msg.field] || '').trim();
+      const alwaysUpdate = msg.field === 'noticePeriod' || msg.field === 'currentSalary' || msg.field === 'expectedSalary';
+      if (prev === val || (prev && !alwaysUpdate)) return reply({ saved: false });
+      profile[msg.field] = val;
+      await chrome.storage.local.set({ profile });
+      reply({ saved: true, label: LABELS[msg.field] || msg.field, value: val });
+    })().catch(() => reply({ saved: false }));
+    return true;
+  }
   if (msg?.type === 'autofill' && formTab != null) { autofillTab(formTab, { selectedIds: msg.selectedIds, overwrite: msg.overwrite, agreeTerms: msg.agreeTerms }).then(reply, e => reply({ error: e.message })); return true; }
   if (msg?.type === 'quick-tailor' && formTab != null) { quickTailorForTab(formTab).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'cover-letter-fill' && formTab != null) { coverLetterForTab(formTab, { userPrompt: msg.userPrompt || '' }).then(reply, e => reply({ ok: false, error: e.message })); return true; }
