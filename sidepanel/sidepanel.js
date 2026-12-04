@@ -989,6 +989,7 @@ $('#profileForm').addEventListener('input', debounce(async () => {
 }, 500));
 
 $('#setWidget').addEventListener('change', e => { S.settings.widget = e.target.checked; save({ settings: S.settings }); });
+$('#setListBadges').addEventListener('change', e => { S.settings.listBadges = e.target.checked; save({ settings: S.settings }); });
 $('#setPos').addEventListener('change', e => { S.settings.widgetPos = e.target.value; delete S.settings.widgetXY; save({ settings: S.settings }); });
 $('#setTheme').addEventListener('change', e => { S.settings.theme = e.target.value; save({ settings: S.settings }); });
 $('#setNameFmt').addEventListener('change', e => { S.settings.resumeNameFmt = e.target.value; save({ settings: S.settings }); refreshForm(); });
@@ -1150,6 +1151,7 @@ renderTracker();
 if (location.hash === '#tracker') showTab('tracker');
 if (location.hash === '#profile') showTab('profile');
 $('#setWidget').checked = S.settings.widget !== false;
+$('#setListBadges').checked = S.settings.listBadges !== false;
 $('#setPos').value = S.settings.widgetPos || 'br';
 $('#setTheme').value = S.settings.theme || 'system';
 $('#setNameFmt').value = S.settings.resumeNameFmt || 'name_role';

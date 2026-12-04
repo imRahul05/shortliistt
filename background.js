@@ -1,5 +1,5 @@
 // Service worker: scores jobs detected by the content script, sets the toolbar badge, opens the side panel.
-import { analyzeJob, matchJob, effectiveProfile, isOwnContent } from './lib/matcher.js';
+import { analyzeJob, matchJob, scoreJobCard, effectiveProfile, isOwnContent } from './lib/matcher.js';
 import { parseResumeModel, modelToText, modelSections, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, missingFromResume, addEntry } from './lib/resume-model.js';
 import { modelToDocx, letterToDocx } from './lib/docx.js';
 import { templateLetter, defaultLetterMeta, relevantEntries } from './lib/letter.js';
@@ -469,6 +469,33 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       if (prev && prev.status !== 'saved') return reply({ ok: false, already: prev.status });
       reply({ ok: true, app: await upsertApp(job, { status: 'applied', auto: true }) });
     })();
+    return true;
+  }
+
+  if (msg?.type === 'score-cards' && Array.isArray(msg.cards)) {
+    (async () => {
+      const { resume, profile = {}, profileData = {}, history = [] } = await chrome.storage.local.get(['resume', 'profile', 'profileData', 'history']);
+      if (!resume?.text) return reply({ ok: false, noResume: true });
+      const resumeDoc = { text: resume.text, sections: resume.sections, profile: effectiveProfile(resume, profile, profileData) };
+      const normUrl = u => { try { const x = new URL(u); return x.origin + x.pathname.replace(/\/$/, ''); } catch { return ''; } };
+      const histByUrl = new Map();
+      for (const h of history) {
+        if (h?.url && typeof h.score === 'number') histByUrl.set(normUrl(h.url), h);
+      }
+      const results = {};
+      for (const c of msg.cards.slice(0, 50)) {
+        if (!c?.id || !c.title) continue;
+        const cached = c.url ? histByUrl.get(normUrl(c.url)) : null;
+        if (cached) {
+          const s = cached.score;
+          const verdict = s >= 80 ? 'Strong match' : s >= 65 ? 'Good match' : s >= 50 ? 'Fair match' : s >= 35 ? 'Weak match' : 'Poor match';
+          results[c.id] = { score: s, verdict, matched: [], missing: [], basis: 'full' };
+        } else {
+          results[c.id] = scoreJobCard(c, resumeDoc);
+        }
+      }
+      reply({ ok: true, results });
+    })().catch(e => reply({ ok: false, error: String(e) }));
     return true;
   }
 

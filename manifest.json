@@ -58,7 +58,8 @@
       ],
       "js": [
         "content/extract.js",
-        "content/widget.js"
+        "content/widget.js",
+        "content/list-badges.js"
       ],
       "run_at": "document_idle",
       "all_frames": true

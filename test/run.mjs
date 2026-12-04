@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { JOB, RESUME } from './fixtures.mjs';
-import { analyzeJob, matchJob } from '../lib/matcher.js';
+import { analyzeJob, matchJob, scoreJobCard } from '../lib/matcher.js';
 import { parseResumeModel, modelToText, modelSections, renderResumeHTML, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename } from '../lib/resume-model.js';
 import { cleanResumeText } from '../lib/resume-parser.js';
 import { sanitizeCompany, fillValues } from '../lib/ai-guide.js';
@@ -78,4 +78,25 @@ assert.equal(answerScreeningQuestion('4. What is your current CTC?', know), null
 assert.equal(shouldAskAI('4. What is your current CTC?'), false);
 assert.equal(shouldAskAI('Why do you want to join our engineering team?'), true);
 console.log('SCREENING ANSWERS:', { feAns, beAns, dbAns });
+
+// Inline job-list card scoring assertions
+const resumeDoc = { text, sections: modelSections(model), profile: {} };
+const goodCard = scoreJobCard({
+  title: 'Senior Java Backend Engineer',
+  company: 'FinTech Corp',
+  experience: '4-7 Yrs',
+  skills: ['Java', 'Spring Boot', 'AWS', 'Docker', 'MySQL'],
+  snippet: 'Build scalable microservices in Java and Spring Boot on AWS.',
+}, resumeDoc);
+const badCard = scoreJobCard({
+  title: 'Senior iOS Developer',
+  company: 'MobileCo',
+  experience: '5+ Yrs',
+  skills: ['Swift', 'Objective-C', 'iOS', 'Xcode'],
+  snippet: 'Build native iOS apps in Swift and UIKit.',
+}, resumeDoc);
+console.log('CARD SCORES:', { good: goodCard.score, bad: badCard.score });
+assert.ok(goodCard.score >= 75, `Expected strong card score >= 75, got ${goodCard.score}`);
+assert.ok(badCard.score < 50, `Expected mismatched card score < 50, got ${badCard.score}`);
+assert.ok(goodCard.score > badCard.score + 35, `Expected clear separation between good (${goodCard.score}) and bad (${badCard.score}) cards`);
 console.log('ALL ASSERTIONS PASSED');
