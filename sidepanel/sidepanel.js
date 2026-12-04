@@ -249,7 +249,7 @@ const briefCache = new Map();
 /** Key points of the job, on click (Chrome Summarizer API, or the Prompt API as a fallback). Cached per job. */
 async function runBrief(force = false) {
   const card = $('#cBrief'), btn = $('#briefBtn'), out = $('#brief');
-  if (!aiOn() || !jobA) { card.hidden = true; return; }
+  if (!aiOn() || !job || !jobA) { card.hidden = true; return; }
   const key = job.url + '|' + jobA.text.length;
   card.hidden = false;
   let r = briefCache.get(key);
@@ -270,7 +270,7 @@ $('#briefBtn').addEventListener('click', () => runBrief(true));
 
 async function runAIRequirements() {
   const card = $('#aiReqCard');
-  if (!aiOn() || !jobA || !S.resume?.text) { card.hidden = true; return; }
+  if (!aiOn() || !job || !jobA || !S.resume?.text) { card.hidden = true; return; }
   card.hidden = false;
   const key = job.url + '|' + jobA.text.length;
   const out = $('#aiReq');
@@ -280,7 +280,7 @@ async function runAIRequirements() {
     $('#aiReqCount').textContent = '';
     try { data = await aiJobRequirements(jobA); aiReqCache.set(key, data); }
     catch (e) { out.textContent = 'AI could not read this job: ' + e.message; return; }
-    if (job.url + '|' + jobA.text.length !== key) return;
+    if (job?.url + '|' + jobA?.text.length !== key) return;
   }
   const text = (S.resume.text + ' ' + (S.profile.extraSkills || '') + ' ' + (S.resume.detected?.aiSkills || []).join(' ')).toLowerCase();
   const inResume = phrase => {
