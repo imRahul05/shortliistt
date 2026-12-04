@@ -94,7 +94,13 @@ var __shortlistExtract = __shortlistExtract || (() => {
   function platformGate() {
     const p = PLATFORMS.find(([h]) => h.test(location.hostname));
     if (!p) return null;
-    return p[1].test(location.pathname + location.search + location.hash) ? 'job' : 'not-job';
+    if (p[1].test(location.pathname + location.search + location.hash)) return 'job';
+    // Indeed often renders the first selected job in its right-hand split pane before updating ?vjk= in the URL.
+    if (/(^|\.)indeed\./i.test(location.hostname)) {
+      const jd = document.querySelector('#jobDescriptionText, .jobsearch-JobComponent-description');
+      if (jd && (jd.textContent || '').trim().length >= 150) return 'job';
+    }
+    return 'not-job';
   }
 
   // 2) Known job sites
@@ -104,7 +110,11 @@ var __shortlistExtract = __shortlistExtract || (() => {
       title: ['.job-details-jobs-unified-top-card__job-title h1', '.job-details-jobs-unified-top-card__job-title', '.jobs-unified-top-card__job-title', '.t-24.job-details-jobs-unified-top-card__job-title', '.top-card-layout__title', '.jobs-details-top-card__job-title', 'h1'],
       company: ['.job-details-jobs-unified-top-card__company-name a', '.job-details-jobs-unified-top-card__company-name', '.jobs-unified-top-card__company-name', '.topcard__org-name-link', '.jobs-details-top-card__company-url'],
       location: ['.job-details-jobs-unified-top-card__primary-description-container .tvm__text', '.job-details-jobs-unified-top-card__bullet', '.topcard__flavor--bullet'] },
-    { host: /indeed\./, name: 'Indeed', desc: ['#jobDescriptionText', '.jobsearch-JobComponent-description'], title: ['[data-testid="jobsearch-JobInfoHeader-title"]', '.jobsearch-JobInfoHeader-title', 'h1'], company: ['[data-testid="inlineHeader-companyName"]', '[data-company-name]'] },
+    { host: /indeed\./, name: 'Indeed',
+      desc: ['#jobDescriptionText', '.jobsearch-JobComponent-description'],
+      title: ['[data-testid="jobsearch-JobInfoHeader-title"] span', '[data-testid="jobsearch-JobInfoHeader-title"]', 'h2.jobsearch-JobInfoHeader-title', 'h1.jobsearch-JobInfoHeader-title', '.jobsearch-JobInfoHeader-title-container h2', '.jobsearch-JobInfoHeader-title-container h1', '[data-testid="simpler-simplified-header"] h2', '#viewJobSSRRoot h1', '#viewJobSSRRoot h2'],
+      company: ['[data-testid="inlineHeader-companyName"] a', '[data-testid="inlineHeader-companyName"]', '[data-company-name]'],
+      location: ['[data-testid="inlineHeader-companyLocation"]', '[data-testid="job-location"]'] },
     { host: /greenhouse\.io/, name: 'Greenhouse', desc: ['.job__description', '#content', '#app_body .content', '.job-post'], title: ['.job__title h1', '.app-title', 'h1'], company: ['.company-name', '.job__header .company'] },
     { host: /lever\.co/, name: 'Lever', desc: ['.posting-page [data-qa="job-description"]', '.posting-page .content', '.section-wrapper.page-full-width'], title: ['.posting-headline h2', 'h2'], company: [] },
     { host: /myworkdayjobs|workday/, name: 'Workday', desc: ['[data-automation-id="jobPostingDescription"]'], title: ['[data-automation-id="jobPostingHeader"]', 'h2', 'h1'], company: [] },
@@ -157,6 +167,17 @@ var __shortlistExtract = __shortlistExtract || (() => {
       const parts = document.title.replace(/^\(\d+\)\s*/, '').split(' | ');
       if (parts.length >= 3 && parts[parts.length - 1] === 'LinkedIn') { title ||= parts[0]; company ||= parts[1]; }
       if (/^(about the job|jobs?|linkedin)$/i.test(title)) title = '';
+    }
+    if (s.name === 'Indeed') {
+      title = title.replace(/\s*[-–—]\s*job\s*post\s*$/i, '').trim();
+      // Never use Indeed's search query heading (e.g. "python developer jobs in Bengaluru") as the job title.
+      if (/\bjobs?\b(\s+in\b|\s*$)/i.test(title) || /^\d[\d,]*\+?\s+.*jobs?\b/i.test(title)) title = '';
+      if (!title) {
+        // Fallback: grab the selected job card's title in the split pane or nearest heading inside the right pane.
+        const pane = el.closest('.jobsearch-RightPane, .jobsearch-ViewJobLayout-jobDisplay, #viewJobSSRRoot, main');
+        const h = pane?.querySelector('h2, h1');
+        if (h) title = clean(h.textContent).replace(/\s*[-–—]\s*job\s*post\s*$/i, '').trim();
+      }
     }
     return { title, company, location: s.location ? txt(s.location) : '', description: d, source: s.name };
   }

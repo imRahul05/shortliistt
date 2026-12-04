@@ -735,7 +735,7 @@
   });
   setInterval(() => { if (alive && location.href !== lastUrl) { formSig = ''; formNote = ''; schedule(500); } }, 700);
   new MutationObserver(() => {
-    if (Date.now() < settleUntil) schedule(900);
+    if (Date.now() < settleUntil || JOB_BOARD.test(location.hostname)) schedule(800);
     if (!NON_JOB_HOST.test(location.hostname) || isMultiPurposeForm()) scheduleForm(900);
     setTimeout(checkConfirmation, 600);
   }).observe(document.documentElement, { childList: true, subtree: true });
