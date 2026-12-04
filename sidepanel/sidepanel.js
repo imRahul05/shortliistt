@@ -1,5 +1,5 @@
 import { getState, save, addHistory, fileToDataURL } from '../lib/storage.js';
-import { analyzeJob, matchJob, effectiveProfile, isOwnContent, findSkills, experienceRanges, experienceIntervals, workText, candidateYears } from '../lib/matcher.js';
+import { analyzeJob, matchJob, pickBestResume, allResumes, effectiveProfile, isOwnContent, findSkills, experienceRanges, experienceIntervals, workText, candidateYears } from '../lib/matcher.js';
 import { SKILLS, SKILL_BY_NAME } from '../lib/skills.js';
 import { extractResumeFile, cleanResumeText, stripRich } from '../lib/resume-parser.js';
 import { templateLetter, defaultLetterMeta, relevantEntries } from '../lib/letter.js';
@@ -163,18 +163,25 @@ function setJob(j) {
   rescore();
 }
 
+let matchedResumeLabel = '';
 function rescore() {
   if (!jobA) return;
-  if (!S.resume?.text) { showState('needResume'); return; }
+  const pool = allResumes(S.resume, S.resumes);
+  if (!pool.length) { showState('needResume'); return; }
   const savedTailored = job?.url ? S.tailored?.[job.url] : null;
-  const resumeDoc = savedTailored
-    ? { text: modelToText(savedTailored), sections: modelSections(savedTailored), profile: prof() }
-    : { text: S.resume.text, sections: S.resume.sections, profile: prof() };
-  match = matchJob(jobA, resumeDoc);
+  matchedResumeLabel = '';
+  if (savedTailored) {
+    const resumeDoc = { text: modelToText(savedTailored), sections: modelSections(savedTailored), profile: prof() };
+    match = matchJob(jobA, resumeDoc);
+  } else {
+    const picked = pickBestResume(jobA, S.resume, S.resumes, S.profile, S.profileData, false);
+    match = picked.result;
+    if (pool.length > 1) matchedResumeLabel = picked.best.label;
+  }
   showState('job');
   renderMatch();
   renderTrackRow();
-  addHistory({ url: job.url, title: job.title, company: job.company, score: match.score }).then(renderHistory);
+  addHistory({ url: job.url, title: job.title, company: job.company, score: match.score, resumeLabel: matchedResumeLabel }).then(renderHistory);
   runBrief().finally(runAIRequirements);
   if (!$('#tab-apply').hidden) autoLetter();
   maybePending();
@@ -192,7 +199,7 @@ function renderMatch() {
   const must = m.skills.filter(s => s.importance === 'must' && !s.generic);
   const mustHave = must.filter(s => s.status === 'matched' || s.status === 'implied').length;
   const y = m.years;
-  $('#scoreSub').textContent = [must.length ? `${mustHave} of ${must.length} must-haves` : '', y.required != null ? `${y.candidate} of ${y.required}+ yrs` : ''].filter(Boolean).join(' · ') || 'Based on skills and keywords';
+  $('#scoreSub').textContent = [matchedResumeLabel ? `Resume: ${matchedResumeLabel}` : '', must.length ? `${mustHave} of ${must.length} must-haves` : '', y.required != null ? `${y.candidate} of ${y.required}+ yrs` : ''].filter(Boolean).join(' · ') || 'Based on skills and keywords';
   const meter = $('#meter'); meter.style.background = fg; meter.style.width = '0';
   requestAnimationFrame(() => requestAnimationFrame(() => (meter.style.width = m.score + '%')));
   $('#bars').innerHTML = [['Skills', m.parts.skills], ['Experience', m.parts.experience], ['Keywords', m.parts.keywords], ['Title', m.parts.title], ['Education', m.parts.education]]
@@ -249,7 +256,7 @@ const briefCache = new Map();
 /** Key points of the job, on click (Chrome Summarizer API, or the Prompt API as a fallback). Cached per job. */
 async function runBrief(force = false) {
   const card = $('#cBrief'), btn = $('#briefBtn'), out = $('#brief');
-  if (!aiOn() || !jobA) { card.hidden = true; return; }
+  if (!aiOn() || !job || !jobA) { card.hidden = true; return; }
   const key = job.url + '|' + jobA.text.length;
   card.hidden = false;
   let r = briefCache.get(key);
@@ -270,7 +277,7 @@ $('#briefBtn').addEventListener('click', () => runBrief(true));
 
 async function runAIRequirements() {
   const card = $('#aiReqCard');
-  if (!aiOn() || !jobA || !S.resume?.text) { card.hidden = true; return; }
+  if (!aiOn() || !job || !jobA || !S.resume?.text) { card.hidden = true; return; }
   card.hidden = false;
   const key = job.url + '|' + jobA.text.length;
   const out = $('#aiReq');
@@ -280,7 +287,7 @@ async function runAIRequirements() {
     $('#aiReqCount').textContent = '';
     try { data = await aiJobRequirements(jobA); aiReqCache.set(key, data); }
     catch (e) { out.textContent = 'AI could not read this job: ' + e.message; return; }
-    if (job.url + '|' + jobA.text.length !== key) return;
+    if (job?.url + '|' + jobA?.text.length !== key) return;
   }
   const text = (S.resume.text + ' ' + (S.profile.extraSkills || '') + ' ' + (S.resume.detected?.aiSkills || []).join(' ')).toLowerCase();
   const inResume = phrase => {
@@ -724,25 +731,39 @@ async function renderHistory() {
   $('#history').innerHTML = history.slice(0, 20).map(h => `<li><span class="sc ${scoreClass(h.score)}">${h.score}</span><div class="meta"><a href="${esc(h.url)}" target="_blank">${esc(h.title || h.url)}</a><div class="muted small">${esc(h.company || '')}${h.company ? ' · ' : ''}${new Date(h.at).toLocaleDateString()}</div></div></li>`).join('') || '<li class="muted small">Jobs you open appear here.</li>';
 }
 
-/* ---------------- Profile: resume ---------------- */
+/* ---------------- Profile: resume (single + multi-resume library up to 12) ---------------- */
+const MAX_RESUMES = 12;
 const drop = $('#drop');
 ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
 ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
-drop.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) handleFile(f); });
-$('#fileIn').addEventListener('change', e => { const f = e.target.files[0]; if (f) handleFile(f); e.target.value = ''; });
+drop.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) handleFile(f, false); });
+$('#fileIn').addEventListener('change', e => { const f = e.target.files[0]; if (f) handleFile(f, false); e.target.value = ''; });
+$('#addResumeIn')?.addEventListener('change', async e => {
+  const files = [...(e.target.files || [])];
+  e.target.value = '';
+  for (const f of files) {
+    if (allResumes(S.resume, S.resumes).length >= MAX_RESUMES) { toast(`Up to ${MAX_RESUMES} resumes supported`); break; }
+    await handleFile(f, true);
+  }
+});
 
 const setStatus = html => ($('#parseStatus').innerHTML = html);
+function suggestResumeLabel(model, fileName) {
+  const head = stripRich(model?.headline || '').split(/[|•·,]/)[0].trim();
+  if (head && head.length >= 3 && head.length <= 36) return head;
+  return String(fileName || 'Resume').replace(/\.\w+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 36) || 'Resume';
+}
 
-async function handleFile(file) {
+async function handleFile(file, addNew = false) {
   setStatus('<span class="spinner"></span> Reading your resume…');
   try {
     const r = await extractResumeFile(file);
     if (r.text.length < 100) throw new Error('Almost no text found. If this is a scanned PDF, export a text-based PDF or paste the text below.');
     const fileData = file.size < 6e6 ? await fileToDataURL(file) : null;
-    await storeResume(r.rich, { fileName: file.name, fileType: file.type, fileData, detected: {}, pages: r.pages, pageSize: r.pageSize, serif: r.serif });
+    await storeResume(r.rich, { fileName: file.name, fileType: file.type, fileData, detected: {}, pages: r.pages, pageSize: r.pageSize, serif: r.serif }, { addNew });
     prefillProfile(r.rich);
     setStatus('');
-    toast('Resume added');
+    toast(addNew ? `Added "${S.resume.label}" (${S.resumes.length}/${MAX_RESUMES})` : 'Resume updated');
     rescore();
     enhanceWithAI();
   } catch (e) {
@@ -751,11 +772,19 @@ async function handleFile(file) {
   }
 }
 
-async function storeResume(rich, extra = {}) {
+async function storeResume(rich, extra = {}, { addNew = false } = {}) {
   const text = stripRich(rich);
   const model = parseResumeModel(rich);
-  S.resume = { ...(S.resume || {}), ...extra, rich, text, sections: modelSections(model), updatedAt: Date.now() };
-  await save({ resume: S.resume, tailored: {} });
+  const pool = allResumes(S.resume, S.resumes).slice();
+  const id = (!addNew && S.resume?.id) ? S.resume.id : ('r_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5));
+  const label = extra.label || (!addNew && S.resume?.label) || suggestResumeLabel(model, extra.fileName || S.resume?.fileName);
+  const entry = { ...(addNew ? {} : (S.resume || {})), ...extra, id, label, rich, text, sections: modelSections(model), updatedAt: Date.now() };
+  const idx = pool.findIndex(x => x.id === id);
+  if (idx >= 0) pool[idx] = entry;
+  else pool.push(entry);
+  S.resumes = pool.slice(0, MAX_RESUMES);
+  S.resume = entry;
+  await save({ resume: S.resume, resumes: S.resumes, tailored: {} });
   renderResume();
 }
 
@@ -807,10 +836,34 @@ function prefillProfile(rich) {
 }
 
 function renderResume() {
-  const r = S.resume;
+  const pool = allResumes(S.resume, S.resumes);
+  const r = S.resume || pool[0] || null;
   $('#drop').hidden = !!r?.text;
   $('#fileRow').hidden = !r?.text;
   $('#detectCard').hidden = $('#skillsCard').hidden = !r?.text;
+  $('#resumeCount').textContent = pool.length ? `${pool.length}/${MAX_RESUMES}` : '';
+  const addBtn = $('#addResumeBtn');
+  if (addBtn) addBtn.hidden = pool.length >= MAX_RESUMES;
+  const listEl = $('#resumeList');
+  const hintEl = $('#resumeMultiHint');
+  if (listEl) {
+    listEl.hidden = pool.length <= 1;
+    if (hintEl) hintEl.hidden = pool.length === 0;
+    if (pool.length > 1) {
+      listEl.innerHTML = pool.map(item => {
+        const active = item.id === r?.id;
+        const words = (item.text || '').split(/\s+/).filter(Boolean).length;
+        return `<div class="res-item ${active ? 'active' : ''}" data-rid="${esc(item.id)}">
+          <div class="res-main">
+            <input type="text" class="res-lbl-in" value="${esc(item.label || item.fileName || 'Resume')}" aria-label="Resume category label" title="Click to rename category">
+            <div class="res-sub">${esc(item.fileName || 'Resume')} · ${words} words</div>
+          </div>
+          ${active ? '<span class="res-pill">Default</span>' : ''}
+          <button type="button" class="res-del" data-rdel="${esc(item.id)}" title="Remove this resume">×</button>
+        </div>`;
+      }).join('');
+    }
+  }
   if (!r?.text) return;
   $('#fileName').textContent = r.fileName || 'Pasted resume';
   const kinds = (r.sections || []).map(s => s.title);
@@ -830,6 +883,44 @@ function renderResume() {
   $('#yearsOverride').value = S.profile.yearsExperience ?? '';
   renderSkills();
 }
+$('#resumeList')?.addEventListener('click', async e => {
+  const del = e.target.closest('[data-rdel]');
+  if (del) {
+    e.stopPropagation();
+    const id = del.dataset.rdel;
+    S.resumes = allResumes(S.resume, S.resumes).filter(x => x.id !== id);
+    if (S.resume?.id === id) S.resume = S.resumes[0] || null;
+    await save({ resume: S.resume, resumes: S.resumes });
+    renderResume();
+    rescore();
+    toast('Resume removed');
+    return;
+  }
+  if (e.target.classList?.contains('res-lbl-in')) return;
+  const row = e.target.closest('.res-item[data-rid]');
+  if (!row) return;
+  const picked = allResumes(S.resume, S.resumes).find(x => x.id === row.dataset.rid);
+  if (!picked || picked.id === S.resume?.id) return;
+  S.resume = picked;
+  await save({ resume: S.resume, resumes: S.resumes });
+  renderResume();
+  rescore();
+  toast(`Default resume: ${picked.label}`);
+});
+$('#resumeList')?.addEventListener('change', async e => {
+  if (!e.target.classList?.contains('res-lbl-in')) return;
+  const row = e.target.closest('.res-item[data-rid]');
+  if (!row) return;
+  const label = e.target.value.trim().slice(0, 36) || 'Resume';
+  const pool = allResumes(S.resume, S.resumes);
+  const item = pool.find(x => x.id === row.dataset.rid);
+  if (!item) return;
+  item.label = label;
+  if (S.resume?.id === item.id) S.resume.label = label;
+  S.resumes = pool;
+  await save({ resume: S.resume, resumes: S.resumes });
+  rescore();
+});
 const cleanLabel = l => l.replace(/\(?\b(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s*['’]?\d{2,4}|\d{1,2}[\/.-]\d{4}|\d{4}(?:[\/.-]\d{1,2})?)\s*(?:-|–|—|to|until|till)?\s*(?:present|current|now|ongoing|till date)?\)?/gi, '').replace(/[|·•,–—-]\s*$/g, '').replace(/\s{2,}/g, ' ').trim();
 
 /* ---------------- Profile: skills ---------------- */
@@ -989,6 +1080,7 @@ $('#profileForm').addEventListener('input', debounce(async () => {
 }, 500));
 
 $('#setWidget').addEventListener('change', e => { S.settings.widget = e.target.checked; save({ settings: S.settings }); });
+$('#setListBadges').addEventListener('change', e => { S.settings.listBadges = e.target.checked; save({ settings: S.settings }); });
 $('#setPos').addEventListener('change', e => { S.settings.widgetPos = e.target.value; delete S.settings.widgetXY; save({ settings: S.settings }); });
 $('#setTheme').addEventListener('change', e => { S.settings.theme = e.target.value; save({ settings: S.settings }); });
 $('#setNameFmt').addEventListener('change', e => { S.settings.resumeNameFmt = e.target.value; save({ settings: S.settings }); refreshForm(); });
@@ -1150,6 +1242,7 @@ renderTracker();
 if (location.hash === '#tracker') showTab('tracker');
 if (location.hash === '#profile') showTab('profile');
 $('#setWidget').checked = S.settings.widget !== false;
+$('#setListBadges').checked = S.settings.listBadges !== false;
 $('#setPos').value = S.settings.widgetPos || 'br';
 $('#setTheme').value = S.settings.theme || 'system';
 $('#setNameFmt').value = S.settings.resumeNameFmt || 'name_role';
