@@ -97,7 +97,7 @@
         padding:3px 9px 3px 5px !important;border-radius:999px !important;
         font:600 11.5px/1.25 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif !important;
         letter-spacing:-.01em !important;vertical-align:middle !important;white-space:nowrap !important;
-        text-decoration:none !important;box-sizing:border-box !important;cursor:default !important;
+        text-decoration:none !important;box-sizing:border-box !important;cursor:pointer !important;
         box-shadow:0 1px 2px rgba(10,10,11,.06) !important;
         transition:transform .12s ease,box-shadow .12s ease !important;
       }
@@ -123,7 +123,107 @@
     (document.head || document.documentElement).appendChild(st);
   }
 
+  /* ---------- Clickable Match Preview Card Popover (Shadow DOM) ---------- */
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  let popHost = null, popRoot = null, popAnchor = null;
+  function closePop() {
+    if (popHost) popHost.remove();
+    popAnchor = null;
+  }
+  function ensurePop() {
+    if (popHost) return;
+    popHost = document.createElement('shortlist-badge-pop');
+    popHost.style.cssText = 'all:initial;position:fixed;z-index:2147483647;';
+    popRoot = popHost.attachShadow({ mode: 'open' });
+    popRoot.innerHTML = `<style>
+      :host{--bg:#fff;--fg:#0a0a0b;--mut:#6b6b74;--line:#e6e6ea;--soft:#f4f4f6;--good:#12804a;--goodbg:#e9f7ef;--warn:#b25e09;--warnbg:#fdf3e6;--bad:#c0322b;--badbg:#fdecea;--shadow:0 4px 16px rgba(0,0,0,.10),0 14px 36px rgba(0,0,0,.16)}
+      @media (prefers-color-scheme:dark){:host{--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25;--good:#3ccf86;--goodbg:#12301f;--warn:#f0a542;--warnbg:#33240f;--bad:#f2706a;--badbg:#3a1614}}
+      *{box-sizing:border-box;margin:0}
+      .card{width:300px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);overflow:hidden;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;animation:pop .16s cubic-bezier(.22,1,.36,1)}
+      @keyframes pop{from{opacity:0;transform:translateY(4px) scale(.97)}to{opacity:1;transform:none}}
+      .head{display:flex;align-items:center;gap:8px;padding:10px 10px 0 14px}
+      .mark{width:18px;height:18px;border-radius:5px;background:var(--fg);display:grid;place-items:center}
+      .mark svg{width:11px;height:11px;stroke:var(--bg);fill:none;stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round}
+      .brand{font-weight:700;font-size:12.5px;flex:1}
+      .x{all:unset;cursor:pointer;width:24px;height:24px;display:grid;place-items:center;border-radius:6px;color:var(--mut);font-size:16px}
+      .x:hover{background:var(--soft);color:var(--fg)}
+      .body{padding:10px 14px 14px}
+      .score{display:flex;align-items:baseline;gap:8px}
+      .num{font-size:32px;font-weight:700;letter-spacing:-.04em;line-height:1;font-variant-numeric:tabular-nums}
+      .num small{font-size:15px;color:var(--mut);font-weight:500;margin-left:1px}
+      .verd{font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:99px}
+      .bar{height:4px;border-radius:99px;background:var(--soft);margin:9px 0 10px;overflow:hidden}
+      .bar i{display:block;height:100%;border-radius:99px}
+      .job{font-weight:600;font-size:13.5px;line-height:1.3}
+      .sub{color:var(--mut);font-size:12px;margin-top:2px}
+      .lbl{font-size:11px;font-weight:600;color:var(--mut);margin-top:10px;text-transform:uppercase;letter-spacing:.04em}
+      .tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+      .tag{font-size:11.5px;font-weight:500;padding:2px 7px;border-radius:6px}
+      .tag.ok{background:var(--goodbg);color:var(--good)}
+      .tag.no{background:var(--badbg);color:var(--bad)}
+      .basis{font-size:11.5px;color:var(--mut);margin-top:10px}
+      .btns{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:10px}
+      .btn{all:unset;box-sizing:border-box;cursor:pointer;height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center;gap:5px;font-size:12px;font-weight:600;background:var(--fg);color:var(--bg);transition:opacity .15s}
+      .btn:hover{opacity:.88}
+      .btn.ghost{background:var(--soft);color:var(--fg);box-shadow:inset 0 0 0 1px var(--line)}
+    </style><div id="p"></div>`;
+    document.addEventListener('click', e => {
+      if (popHost?.isConnected && e.target !== popHost && !e.target.closest?.('.sl-list-badge')) closePop();
+    }, true);
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') closePop(); });
+  }
+
+  function showCardPopover(badgeEl, info, res, titleEl) {
+    ensurePop();
+    if (popHost.isConnected && popAnchor === badgeEl) { closePop(); return; }
+    popAnchor = badgeEl;
+    const [fg, bg] = res.score >= 75 ? ['var(--good)', 'var(--goodbg)'] : res.score >= 55 ? ['var(--warn)', 'var(--warnbg)'] : ['var(--bad)', 'var(--badbg)'];
+    const p = popRoot.getElementById('p');
+    p.innerHTML = `<div class="card">
+      <div class="head">
+        <span class="mark"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+        <span class="brand">Shortlist</span>
+        <button class="x" data-p="x" title="Close">×</button>
+      </div>
+      <div class="body">
+        <div class="score"><span class="num">${res.score}<small>%</small></span><span class="verd" style="color:${fg};background:${bg}">${esc(res.verdict)}</span></div>
+        <div class="bar"><i style="width:${res.score}%;background:${fg}"></i></div>
+        <div class="job">${esc(info.title)}</div>
+        <div class="sub">${esc([info.company, info.experience].filter(Boolean).join(' · '))}</div>
+        ${res.matched?.length ? `<div class="lbl">Matched skills</div><div class="tags">${res.matched.map(m => `<span class="tag ok">✓ ${esc(m)}</span>`).join('')}</div>` : ''}
+        ${res.missing?.length ? `<div class="lbl">Missing from resume</div><div class="tags">${res.missing.map(m => `<span class="tag no">${esc(m)}</span>`).join('')}</div>` : ''}
+        <div class="basis">${res.basis === 'full' ? 'Scored from full job description.' : 'Quick preview from listing — open job for full JD match & tailoring.'}</div>
+        <div class="btns">
+          <button class="btn" data-p="open-job">Open job →</button>
+          <button class="btn ghost" data-p="open-panel">Open Shortlist</button>
+        </div>
+      </div>
+    </div>`;
+    p.onclick = e => {
+      const act = e.target.closest('[data-p]')?.dataset.p;
+      if (!act) return;
+      if (act === 'x') closePop();
+      if (act === 'open-job') {
+        closePop();
+        if (info.url) window.open(info.url, '_blank', 'noopener');
+        else titleEl?.click?.();
+      }
+      if (act === 'open-panel') {
+        closePop();
+        send({ type: 'open-panel' });
+      }
+    };
+    if (!popHost.isConnected) document.documentElement.appendChild(popHost);
+    const r = badgeEl.getBoundingClientRect();
+    const w = 304, h = popHost.getBoundingClientRect().height || 260;
+    const left = Math.max(10, Math.min(window.innerWidth - w - 10, r.left));
+    const top = r.bottom + 8 + h <= window.innerHeight ? r.bottom + 8 : Math.max(10, r.top - h - 8);
+    popHost.style.left = left + 'px';
+    popHost.style.top = top + 'px';
+  }
+
   function clearBadges() {
+    closePop();
     document.querySelectorAll('.sl-list-badge').forEach(el => el.remove());
     document.querySelectorAll('[data-sl-card-sig]').forEach(el => el.removeAttribute('data-sl-card-sig'));
   }
@@ -159,7 +259,7 @@
     return { titleEl, title, company, experience, skills, snippet, url };
   }
 
-  function renderBadge(cardEl, titleEl, res) {
+  function renderBadge(cardEl, titleEl, res, info) {
     cardEl.querySelectorAll('.sl-list-badge').forEach(b => b.remove());
     const tone = res.score >= 75 ? 'good' : res.score >= 55 ? 'warn' : 'bad';
     const host = titleEl.tagName === 'A' ? titleEl : (titleEl.querySelector('a') || titleEl);
@@ -169,16 +269,30 @@
     const badge = document.createElement('span');
     badge.className = `sl-list-badge ${tone} ${isBlock ? 'sl-block-row' : 'sl-inline'}`;
     badge.setAttribute('data-sl-badge', '1');
+    badge.setAttribute('role', 'button');
+    badge.setAttribute('tabindex', '0');
     const shortVerdict = res.score >= 80 ? 'Strong match' : res.score >= 65 ? 'Good match' : res.score >= 50 ? 'Fair match' : 'Low match';
     const ico = '<span class="sl-ico"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>';
-    const topSkill = isBlock && res.matched?.length ? `<span class="sl-sep">·</span><span class="sl-v">${res.matched.slice(0, 2).join(', ')}</span>` : '';
+    const topSkill = isBlock && res.matched?.length ? `<span class="sl-sep">·</span><span class="sl-v">${esc(res.matched.slice(0, 2).join(', '))}</span>` : '';
     badge.innerHTML = `${ico}<span class="sl-pct">${res.score}%</span><span class="sl-v">${shortVerdict}</span>${topSkill}${res.basis === 'full' ? '<span class="sl-bdot" title="Full JD score"></span>' : ''}`;
 
-    const tipParts = [`Shortlist: ${res.score}% ${res.verdict}`];
+    const tipParts = [`Shortlist: ${res.score}% ${res.verdict} — click to view card`];
     if (res.matched?.length) tipParts.push(`Matched: ${res.matched.join(', ')}`);
     if (res.missing?.length) tipParts.push(`Missing: ${res.missing.join(', ')}`);
-    tipParts.push(res.basis === 'full' ? '(Scored from full job description)' : '(Preview score — open job for full JD match)');
     badge.title = tipParts.join(' · ');
+
+    badge.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      showCardPopover(badge, info, res, host);
+    });
+    badge.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        showCardPopover(badge, info, res, host);
+      }
+    });
 
     host.insertAdjacentElement('afterend', badge);
   }
@@ -224,7 +338,7 @@
       if (el.getAttribute('data-sl-card-sig') === sig && el.querySelector('.sl-list-badge')) continue;
       const id = `c_${++cardSeq}`;
       el.setAttribute('data-sl-card-sig', sig);
-      byId.set(id, { el, titleEl: info.titleEl });
+      byId.set(id, { el, titleEl: info.titleEl, info });
       pending.push({
         id,
         title: info.title,
@@ -242,7 +356,7 @@
     for (const [id, scoreRes] of Object.entries(r.results)) {
       const target = byId.get(id);
       if (!target || !target.el.isConnected) continue;
-      renderBadge(target.el, target.titleEl, scoreRes);
+      renderBadge(target.el, target.titleEl, scoreRes, target.info);
     }
   }
 
