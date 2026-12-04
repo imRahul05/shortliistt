@@ -8,8 +8,9 @@
     {
       name: 'linkedin',
       host: /(^|\.)linkedin\.com$/i,
-      card: '.job-card-container, li[data-occludable-job-id], .jobs-search-results__list-item, .base-card.job-search-card',
-      title: 'a.job-card-list__title--link, a.job-card-container__link, .artdeco-entity-lockup__title a, .base-search-card__title, .job-card-list__title',
+      card: '.job-card-container, li[data-occludable-job-id], .jobs-search-results__list-item, .base-card.job-search-card, .discovery-templates-entity-item, li.jobs-home-scalable-list__item',
+      linkSelector: 'a[href*="/jobs/view/"], a[href*="currentJobId="]',
+      title: 'a.job-card-list__title--link, a.job-card-container__link, .artdeco-entity-lockup__title a, .base-search-card__title, a[href*="/jobs/view/"], a[href*="currentJobId="]',
       company: '.artdeco-entity-lockup__subtitle, .job-card-container__primary-description, .base-search-card__subtitle',
       snippet: '.job-card-list__insight, .job-card-container__footer-wrapper',
     },
@@ -92,18 +93,32 @@
     st.id = STYLE_ID;
     st.textContent = `
       .sl-list-badge{
-        display:inline-flex !important;align-items:center !important;gap:4px !important;
-        margin-left:7px !important;padding:2px 8px !important;border-radius:999px !important;
-        font:700 11.5px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif !important;
+        display:inline-flex !important;align-items:center !important;gap:6px !important;
+        padding:3px 9px 3px 5px !important;border-radius:999px !important;
+        font:600 11.5px/1.25 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif !important;
         letter-spacing:-.01em !important;vertical-align:middle !important;white-space:nowrap !important;
         text-decoration:none !important;box-sizing:border-box !important;cursor:default !important;
-        transition:transform .12s ease !important;
+        box-shadow:0 1px 2px rgba(10,10,11,.06) !important;
+        transition:transform .12s ease,box-shadow .12s ease !important;
       }
-      .sl-list-badge:hover{transform:translateY(-1px) !important}
-      .sl-list-badge.good{background:#e9f7ef !important;color:#12804a !important;border:1px solid #b6e6cc !important}
-      .sl-list-badge.warn{background:#fdf3e6 !important;color:#b25e09 !important;border:1px solid #f5d4a6 !important}
-      .sl-list-badge.bad{background:#fdecea !important;color:#c0322b !important;border:1px solid #f5c2bf !important}
-      .sl-list-badge .sl-bdot{width:5px !important;height:5px !important;border-radius:99px !important;background:currentColor !important;display:inline-block !important}
+      .sl-list-badge.sl-inline{margin-left:8px !important}
+      .sl-list-badge.sl-block-row{display:inline-flex !important;margin:6px 0 4px 0 !important}
+      .sl-list-badge:hover{transform:translateY(-1px) !important;box-shadow:0 3px 10px rgba(10,10,11,.10) !important}
+      .sl-list-badge.good{background:#ecfdf5 !important;color:#065f46 !important;border:1px solid #a7f3d0 !important}
+      .sl-list-badge.warn{background:#fffbeb !important;color:#92400e !important;border:1px solid #fde68a !important}
+      .sl-list-badge.bad{background:#fef2f2 !important;color:#991b1b !important;border:1px solid #fecaca !important}
+      .sl-list-badge .sl-ico{
+        width:16px !important;height:16px !important;border-radius:999px !important;
+        display:inline-grid !important;place-items:center !important;flex:none !important;
+      }
+      .sl-list-badge.good .sl-ico{background:#10b981 !important;color:#fff !important}
+      .sl-list-badge.warn .sl-ico{background:#f59e0b !important;color:#fff !important}
+      .sl-list-badge.bad .sl-ico{background:#ef4444 !important;color:#fff !important}
+      .sl-list-badge .sl-ico svg{width:10px !important;height:10px !important;stroke:currentColor !important;fill:none !important;stroke-width:3.2 !important;stroke-linecap:round !important;stroke-linejoin:round !important}
+      .sl-list-badge .sl-pct{font-weight:800 !important;font-variant-numeric:tabular-nums !important;font-size:12px !important}
+      .sl-list-badge .sl-sep{opacity:.35 !important;font-weight:400 !important}
+      .sl-list-badge .sl-v{font-weight:600 !important;opacity:.92 !important}
+      .sl-list-badge .sl-bdot{width:5px !important;height:5px !important;border-radius:99px !important;background:currentColor !important;display:inline-block !important;opacity:.75 !important}
     `;
     (document.head || document.documentElement).appendChild(st);
   }
@@ -121,14 +136,14 @@
   const clean = s => String(s || '').replace(/\s+/g, ' ').trim();
   const hash = s => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return String(h); };
 
-  function extractCard(el) {
-    const titleEl = el.querySelector(portal.title);
+  function extractCard(el, forcedTitleEl = null) {
+    const titleEl = forcedTitleEl || el.querySelector(portal.title);
     if (!titleEl) return null;
     // Strip any previously injected badge text from titleEl
     const clone = titleEl.cloneNode(true);
     clone.querySelectorAll('.sl-list-badge').forEach(b => b.remove());
     const title = clean(clone.textContent);
-    if (!title || title.length < 3 || title.length > 140) return null;
+    if (!title || title.length < 3 || title.length > 140 || /^(show all|see all|view all|unlock premium|post a free job)/i.test(title)) return null;
 
     const company = portal.company ? clean(el.querySelector(portal.company)?.textContent) : '';
     const experience = portal.experience ? clean(el.querySelector(portal.experience)?.textContent) : '';
@@ -147,11 +162,17 @@
   function renderBadge(cardEl, titleEl, res) {
     cardEl.querySelectorAll('.sl-list-badge').forEach(b => b.remove());
     const tone = res.score >= 75 ? 'good' : res.score >= 55 ? 'warn' : 'bad';
+    const host = titleEl.tagName === 'A' ? titleEl : (titleEl.querySelector('a') || titleEl);
+    const hostDisp = getComputedStyle(host).display;
+    const isBlock = hostDisp === 'block' || hostDisp === 'flex' || portal.name === 'naukri';
+
     const badge = document.createElement('span');
-    badge.className = `sl-list-badge ${tone}`;
+    badge.className = `sl-list-badge ${tone} ${isBlock ? 'sl-block-row' : 'sl-inline'}`;
     badge.setAttribute('data-sl-badge', '1');
-    const prefix = res.score >= 75 ? '✓ ' : '';
-    badge.innerHTML = `${prefix}${res.score}%${res.basis === 'full' ? '<span class="sl-bdot" title="Full JD score"></span>' : ''}`;
+    const shortVerdict = res.score >= 80 ? 'Strong match' : res.score >= 65 ? 'Good match' : res.score >= 50 ? 'Fair match' : 'Low match';
+    const ico = '<span class="sl-ico"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>';
+    const topSkill = isBlock && res.matched?.length ? `<span class="sl-sep">·</span><span class="sl-v">${res.matched.slice(0, 2).join(', ')}</span>` : '';
+    badge.innerHTML = `${ico}<span class="sl-pct">${res.score}%</span><span class="sl-v">${shortVerdict}</span>${topSkill}${res.basis === 'full' ? '<span class="sl-bdot" title="Full JD score"></span>' : ''}`;
 
     const tipParts = [`Shortlist: ${res.score}% ${res.verdict}`];
     if (res.matched?.length) tipParts.push(`Matched: ${res.matched.join(', ')}`);
@@ -159,25 +180,45 @@
     tipParts.push(res.basis === 'full' ? '(Scored from full job description)' : '(Preview score — open job for full JD match)');
     badge.title = tipParts.join(' · ');
 
-    // Insert right after the title link/heading without breaking flex/block layouts
-    const host = titleEl.tagName === 'A' ? titleEl : (titleEl.querySelector('a') || titleEl);
     host.insertAdjacentElement('afterend', badge);
+  }
+
+  function collectCardPairs() {
+    const pairs = [];
+    const seenCards = new Set();
+    for (const el of [...document.querySelectorAll(portal.card)].slice(0, 60)) {
+      if (el.parentElement?.closest(portal.card)) continue;
+      if (seenCards.has(el)) continue;
+      seenCards.add(el);
+      pairs.push({ el, titleEl: null });
+    }
+    // Link-based fallback (e.g. LinkedIn Jobs Home / Collections where card classes are obfuscated/hashed)
+    if (portal.linkSelector) {
+      for (const a of [...document.querySelectorAll(portal.linkSelector)].slice(0, 80)) {
+        const text = clean(a.textContent);
+        if (!text || text.length < 4 || text.length > 130) continue;
+        if (/^(show all|see all|view all|apply|easy apply)/i.test(text)) continue;
+        const card = a.closest('li, [data-job-id], [data-occludable-job-id], .job-card-container, article') || a.parentElement?.parentElement;
+        if (!card || seenCards.has(card)) continue;
+        seenCards.add(card);
+        pairs.push({ el: card, titleEl: a });
+      }
+    }
+    return pairs.slice(0, 60);
   }
 
   async function scanCards() {
     if (!alive || !enabled) return;
     ensureStyle();
-    const nodes = [...document.querySelectorAll(portal.card)].slice(0, 60);
-    if (!nodes.length) return;
+    const pairs = collectCardPairs();
+    if (!pairs.length) return;
 
     const pending = [];
     const byId = new Map();
-    for (const el of nodes) {
-      // Skip nested duplicate containers
-      if (el.parentElement?.closest(portal.card)) continue;
+    for (const { el, titleEl: forcedTitle } of pairs) {
       const rect = el.getBoundingClientRect();
       if (rect.width < 120 || rect.height < 36) continue;
-      const info = extractCard(el);
+      const info = extractCard(el, forcedTitle);
       if (!info) continue;
       const sig = `${resumeRev}|${hash(info.title + '|' + info.company + '|' + info.skills.join(','))}`;
       if (el.getAttribute('data-sl-card-sig') === sig && el.querySelector('.sl-list-badge')) continue;
