@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { JOB, RESUME } from './fixtures.mjs';
-import { analyzeJob, matchJob, scoreJobCard } from '../lib/matcher.js';
+import { analyzeJob, matchJob, scoreJobCard, pickBestResume } from '../lib/matcher.js';
 import { parseResumeModel, modelToText, modelSections, renderResumeHTML, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename } from '../lib/resume-model.js';
 import { cleanResumeText } from '../lib/resume-parser.js';
 import { sanitizeCompany, fillValues } from '../lib/ai-guide.js';
@@ -99,4 +99,15 @@ console.log('CARD SCORES:', { good: goodCard.score, bad: badCard.score });
 assert.ok(goodCard.score >= 75, `Expected strong card score >= 75, got ${goodCard.score}`);
 assert.ok(badCard.score < 50, `Expected mismatched card score < 50, got ${badCard.score}`);
 assert.ok(goodCard.score > badCard.score + 35, `Expected clear separation between good (${goodCard.score}) and bad (${badCard.score}) cards`);
+
+// Multi-resume auto-matching assertions (Phase 2)
+const javaRes = { id: 'r_java', label: 'Java Backend', text, sections: modelSections(model) };
+const aiText = 'ALEX RIVERA\nAI Engineer | Python · PyTorch · LLMs · RAG\nSkills: Python, PyTorch, LangChain, FastAPI, Docker, PostgreSQL, LLMs\nExperience\nAI Engineer — NeuralCo Jan 2021 – Present\n- Built production LLM RAG pipelines in Python, FastAPI, and PyTorch.';
+const aiRes = { id: 'r_ai', label: 'AI / Python', text: aiText, sections: modelSections(parseResumeModel(aiText)) };
+const aiCard = { title: 'GenAI / LLM Engineer', company: 'OpenLabs', skills: ['Python', 'PyTorch', 'LangChain', 'FastAPI', 'LLMs'], snippet: 'Build RAG agents and LLM APIs in Python and FastAPI.' };
+const bestForAI = pickBestResume(aiCard, javaRes, [javaRes, aiRes], {}, {}, true);
+const bestForJava = pickBestResume(JOB, aiRes, [javaRes, aiRes], {}, {}, false);
+console.log('MULTI-RESUME PICKS:', { aiJob: bestForAI.best.label, aiScore: bestForAI.result.score, javaJob: bestForJava.best.label, javaScore: bestForJava.result.score });
+assert.equal(bestForAI.best.label, 'AI / Python');
+assert.equal(bestForJava.best.label, 'Java Backend');
 console.log('ALL ASSERTIONS PASSED');

@@ -204,18 +204,22 @@
   <!-- ============ PROFILE ============ -->
   <section id="tab-profile" hidden>
     <div class="card">
-      <h3>Resume</h3>
+      <h3>Resumes <span class="count" id="resumeCount"></span></h3>
       <label id="drop" class="drop">
         <input type="file" id="fileIn" accept=".pdf,.docx,.txt,.md,application/pdf" hidden>
+        <input type="file" id="addResumeIn" accept=".pdf,.docx,.txt,.md,application/pdf" multiple hidden>
         <span class="drop-ico" data-icon="upload"></span>
         <span><b>Upload resume</b> <span class="muted">or drop a file</span></span>
-        <span class="muted small">PDF, DOCX or TXT</span>
+        <span class="muted small">PDF, DOCX or TXT · up to 12 role variants</span>
       </label>
       <div id="fileRow" class="file-row" hidden>
         <span class="file-ico" data-icon="file"></span>
         <div class="file-meta"><div id="fileName" class="file-name"></div><div id="fileSub" class="muted small"></div></div>
-        <label class="btn small" for="fileIn">Replace</label>
+        <label class="btn small ghost" for="fileIn">Replace</label>
+        <label class="btn small primary" for="addResumeIn" id="addResumeBtn">+ Add</label>
       </div>
+      <div id="resumeList" class="resume-list" hidden></div>
+      <p id="resumeMultiHint" class="muted small" style="margin:8px 0 0" hidden>Shortlist automatically picks your highest-scoring resume for every job and autofills with it.</p>
       <div id="parseStatus" class="muted small parse-status"></div>
       <details id="resumeTextBox">
         <summary class="small">Extracted text</summary>

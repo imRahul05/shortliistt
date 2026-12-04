@@ -265,6 +265,7 @@
         <div class="bar"><i style="width:${r.score}%;background:${fg}"></i></div>
         <div class="job" title="${esc(r.title)}">${esc(r.title)}</div>
         <div class="sub">${esc([r.company, r.yearsLine].filter(Boolean).join(' · '))}</div>
+        ${r.bestResume ? `<div class="row"><span>Auto-matched resume</span><b>${esc(r.bestResume)}</b></div>` : ''}
         ${r.mustTotal ? `<div class="row"><span>Must-have skills</span><b>${r.mustHave}/${r.mustTotal}</b></div>` : ''}
         ${missing.length ? `<div class="tags">${missing.map(m => `<span class="tag">${esc(m)}</span>`).join('')}${r.missing.length > 4 ? `<span class="tag" style="background:var(--soft);color:var(--mut)">+${r.missing.length - 4}</span>` : ''}</div>` : `<div class="row"><span>No must-have skills missing</span></div>`}
         ${pageApplyAct ? `<button class="btn em" data-a="apply-now" style="margin-top:10px">${ICON.bolt} ${esc(pageApplyAct.label)} &amp; Autofill ▶</button>` : ''}
@@ -757,6 +758,6 @@
   chrome.storage.onChanged.addListener((ch, area) => {
     if (area !== 'local' || !alive) return;
     if (ch.settings) { settings = { ...settings, ...(ch.settings.newValue || {}) }; theme(); if (!settings.widget) hide(); else place(); }
-    if (ch.resume || ch.profile || ch.profileData || ch.tailored || ch.settings) { lastHash = ''; schedule(300); }
+    if (ch.resume || ch.resumes || ch.profile || ch.profileData || ch.tailored || ch.settings) { lastHash = ''; schedule(300); }
   });
 })();

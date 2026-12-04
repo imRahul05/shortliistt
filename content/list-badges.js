@@ -190,6 +190,7 @@
         <div class="bar"><i style="width:${res.score}%;background:${fg}"></i></div>
         <div class="job">${esc(info.title)}</div>
         <div class="sub">${esc([info.company, info.experience].filter(Boolean).join(' · '))}</div>
+        ${res.bestResume ? `<div class="lbl">Auto-matched resume</div><div class="tags"><span class="tag ok">📄 ${esc(res.bestResume)}</span>${(res.ranked || []).slice(1, 3).map(x => `<span class="tag" style="background:var(--soft);color:var(--mut)">${esc(x.label)} ${x.score}%</span>`).join('')}</div>` : ''}
         ${res.matched?.length ? `<div class="lbl">Matched skills</div><div class="tags">${res.matched.map(m => `<span class="tag ok">✓ ${esc(m)}</span>`).join('')}</div>` : ''}
         ${res.missing?.length ? `<div class="lbl">Missing from resume</div><div class="tags">${res.missing.map(m => `<span class="tag no">${esc(m)}</span>`).join('')}</div>` : ''}
         <div class="basis">${res.basis === 'full' ? 'Scored from full job description.' : 'Quick preview from listing — open job for full JD match & tailoring.'}</div>
@@ -236,13 +237,18 @@
   const clean = s => String(s || '').replace(/\s+/g, ' ').trim();
   const hash = s => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return String(h); };
 
+  function cleanTitleText(el) {
+    // LinkedIn often renders both a visual <strong> / [aria-hidden="true"] span AND a visually-hidden duplicate span.
+    const inner = el.querySelector('strong, [aria-hidden="true"]');
+    const src = (inner || el).cloneNode(true);
+    src.querySelectorAll('.sl-list-badge').forEach(b => b.remove());
+    return clean(src.textContent);
+  }
+
   function extractCard(el, forcedTitleEl = null) {
     const titleEl = forcedTitleEl || el.querySelector(portal.title);
     if (!titleEl) return null;
-    // Strip any previously injected badge text from titleEl
-    const clone = titleEl.cloneNode(true);
-    clone.querySelectorAll('.sl-list-badge').forEach(b => b.remove());
-    const title = clean(clone.textContent);
+    const title = cleanTitleText(titleEl);
     if (!title || title.length < 3 || title.length > 140 || /^(show all|see all|view all|unlock premium|post a free job)/i.test(title)) return null;
 
     const company = portal.company ? clean(el.querySelector(portal.company)?.textContent) : '';
@@ -260,9 +266,10 @@
   }
 
   function renderBadge(cardEl, titleEl, res, info) {
-    cardEl.querySelectorAll('.sl-list-badge').forEach(b => b.remove());
-    const tone = res.score >= 75 ? 'good' : res.score >= 55 ? 'warn' : 'bad';
     const host = titleEl.tagName === 'A' ? titleEl : (titleEl.querySelector('a') || titleEl);
+    // Remove only a badge immediately following this title host (so sibling cards in shared containers don't wipe each other).
+    if (host.nextElementSibling?.classList?.contains('sl-list-badge')) host.nextElementSibling.remove();
+    const tone = res.score >= 75 ? 'good' : res.score >= 55 ? 'warn' : 'bad';
     const hostDisp = getComputedStyle(host).display;
     const isBlock = hostDisp === 'block' || hostDisp === 'flex' || portal.name === 'naukri';
 
@@ -273,10 +280,13 @@
     badge.setAttribute('tabindex', '0');
     const shortVerdict = res.score >= 80 ? 'Strong match' : res.score >= 65 ? 'Good match' : res.score >= 50 ? 'Fair match' : 'Low match';
     const ico = '<span class="sl-ico"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>';
-    const topSkill = isBlock && res.matched?.length ? `<span class="sl-sep">·</span><span class="sl-v">${esc(res.matched.slice(0, 2).join(', '))}</span>` : '';
-    badge.innerHTML = `${ico}<span class="sl-pct">${res.score}%</span><span class="sl-v">${shortVerdict}</span>${topSkill}${res.basis === 'full' ? '<span class="sl-bdot" title="Full JD score"></span>' : ''}`;
+    const subTag = res.bestResume
+      ? `<span class="sl-sep">·</span><span class="sl-v">${esc(res.bestResume.slice(0, 18))}</span>`
+      : (isBlock && res.matched?.length ? `<span class="sl-sep">·</span><span class="sl-v">${esc(res.matched.slice(0, 2).join(', '))}</span>` : '');
+    badge.innerHTML = `${ico}<span class="sl-pct">${res.score}%</span><span class="sl-v">${shortVerdict}</span>${subTag}${res.basis === 'full' ? '<span class="sl-bdot" title="Full JD score"></span>' : ''}`;
 
     const tipParts = [`Shortlist: ${res.score}% ${res.verdict} — click to view card`];
+    if (res.bestResume) tipParts.push(`Best resume: ${res.bestResume}`);
     if (res.matched?.length) tipParts.push(`Matched: ${res.matched.join(', ')}`);
     if (res.missing?.length) tipParts.push(`Missing: ${res.missing.join(', ')}`);
     badge.title = tipParts.join(' · ');
@@ -299,24 +309,32 @@
 
   function collectCardPairs() {
     const pairs = [];
-    const seenCards = new Set();
+    const seenAnchors = new Set();
+    const seenJobIds = new Set();
+    const jobIdOf = href => (String(href || '').match(/(?:\/jobs\/view\/|currentJobId=)(\d{6,})/) || [])[1] || '';
+
+    // On LinkedIn, link-based discovery is the most resilient across Jobs Home, Search, Collections, and Recommended.
+    if (portal.linkSelector) {
+      for (const a of [...document.querySelectorAll(portal.linkSelector)].slice(0, 120)) {
+        const text = cleanTitleText(a);
+        if (!text || text.length < 4 || text.length > 130) continue;
+        if (/^(show all|see all|view all|apply|easy apply|save|saved|dismiss|unlock premium)/i.test(text)) continue;
+        const jid = jobIdOf(a.href);
+        if (jid && seenJobIds.has(jid)) continue;
+        if (seenAnchors.has(a)) continue;
+        const card = a.closest('li, [data-job-id], [data-occludable-job-id], .job-card-container, article, [class*="job-card" i]') || a.parentElement?.parentElement;
+        if (!card) continue;
+        if (jid) seenJobIds.add(jid);
+        seenAnchors.add(a);
+        pairs.push({ el: card, titleEl: a });
+      }
+    }
+    const seenCards = new Set(pairs.map(p => p.el));
     for (const el of [...document.querySelectorAll(portal.card)].slice(0, 60)) {
       if (el.parentElement?.closest(portal.card)) continue;
       if (seenCards.has(el)) continue;
       seenCards.add(el);
       pairs.push({ el, titleEl: null });
-    }
-    // Link-based fallback (e.g. LinkedIn Jobs Home / Collections where card classes are obfuscated/hashed)
-    if (portal.linkSelector) {
-      for (const a of [...document.querySelectorAll(portal.linkSelector)].slice(0, 80)) {
-        const text = clean(a.textContent);
-        if (!text || text.length < 4 || text.length > 130) continue;
-        if (/^(show all|see all|view all|apply|easy apply)/i.test(text)) continue;
-        const card = a.closest('li, [data-job-id], [data-occludable-job-id], .job-card-container, article') || a.parentElement?.parentElement;
-        if (!card || seenCards.has(card)) continue;
-        seenCards.add(card);
-        pairs.push({ el: card, titleEl: a });
-      }
     }
     return pairs.slice(0, 60);
   }
@@ -334,10 +352,11 @@
       if (rect.width < 120 || rect.height < 36) continue;
       const info = extractCard(el, forcedTitle);
       if (!info) continue;
+      const host = info.titleEl.tagName === 'A' ? info.titleEl : (info.titleEl.querySelector('a') || info.titleEl);
       const sig = `${resumeRev}|${hash(info.title + '|' + info.company + '|' + info.skills.join(','))}`;
-      if (el.getAttribute('data-sl-card-sig') === sig && el.querySelector('.sl-list-badge')) continue;
+      if (host.getAttribute('data-sl-card-sig') === sig && host.nextElementSibling?.classList?.contains('sl-list-badge')) continue;
       const id = `c_${++cardSeq}`;
-      el.setAttribute('data-sl-card-sig', sig);
+      host.setAttribute('data-sl-card-sig', sig);
       byId.set(id, { el, titleEl: info.titleEl, info });
       pending.push({
         id,
@@ -371,6 +390,12 @@
     if (alive && enabled) schedule(500);
   }).observe(document.documentElement, { childList: true, subtree: true });
 
+  // Catch virtualized scroll containers (especially LinkedIn's inner job-list pane).
+  document.addEventListener('scroll', () => { if (alive && enabled) schedule(400); }, true);
+  if (portal.name === 'linkedin') {
+    setInterval(() => { if (alive && enabled && document.visibilityState === 'visible') scanCards(); }, 2500);
+  }
+
   chrome.storage.onChanged.addListener((ch, area) => {
     if (area !== 'local' || !alive) return;
     if (ch.settings) {
@@ -381,7 +406,7 @@
         else schedule(300);
       }
     }
-    if (ch.resume || ch.profile || ch.profileData || ch.history) {
+    if (ch.resume || ch.resumes || ch.profile || ch.profileData || ch.history) {
       resumeRev++;
       if (enabled) schedule(400);
     }
