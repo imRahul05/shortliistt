@@ -154,6 +154,12 @@ var __shortlistExtract = __shortlistExtract || (() => {
     if (!best) return null;
     return { title: nearestTitle(best), company: '', description: nodeToText(best), source: 'job description block' };
   }
+  const JUNK_TITLE_RE = /(add this job|view your match|match score|sign in|log in|create (an )?account|upload (your )?resume|unlock premium|save this job|job alert|similar jobs|people also viewed|recommended jobs|featured jobs|top picks|about the job|job description|^\d[\d,]*\+?\s+.*jobs?\b|\bjobs?\s+in\b|\bjobs?\s*$)/i;
+  function cleanJobTitle(raw) {
+    const t = clean(raw || '').replace(/\s*[-–—]\s*job\s*post\s*$/i, '').trim();
+    if (!t || t.length < 3 || t.length > 120 || JUNK_TITLE_RE.test(t)) return '';
+    return t;
+  }
   function fromSite() {
     const s = SITES.find(x => x.host.test(location.hostname));
     if (!s) return null;
@@ -161,22 +167,22 @@ var __shortlistExtract = __shortlistExtract || (() => {
     if (!el) return null;
     const d = nodeToText(el);
     if (d.length < 150) return null;
-    let title = txt(s.title), company = txt(s.company);
+    let title = cleanJobTitle(txt(s.title)), company = txt(s.company);
     if (s.name === 'LinkedIn') {
       // "(3) Senior Engineer | Acme | LinkedIn" — reliable even when class names change.
       const parts = document.title.replace(/^\(\d+\)\s*/, '').split(' | ');
-      if (parts.length >= 3 && parts[parts.length - 1] === 'LinkedIn') { title ||= parts[0]; company ||= parts[1]; }
-      if (/^(about the job|jobs?|linkedin)$/i.test(title)) title = '';
+      if (parts.length >= 3 && parts[parts.length - 1] === 'LinkedIn') { title ||= cleanJobTitle(parts[0]); company ||= parts[1]; }
     }
-    if (s.name === 'Indeed') {
-      title = title.replace(/\s*[-–—]\s*job\s*post\s*$/i, '').trim();
-      // Never use Indeed's search query heading (e.g. "python developer jobs in Bengaluru") as the job title.
-      if (/\bjobs?\b(\s+in\b|\s*$)/i.test(title) || /^\d[\d,]*\+?\s+.*jobs?\b/i.test(title)) title = '';
+    if (s.name === 'Indeed' && !title) {
+      // Scan right-pane headings skipping third-party extension/promo banners (e.g. "Add this job to view your Match Score").
+      const pane = el.closest('.jobsearch-RightPane, .jobsearch-ViewJobLayout-jobDisplay, #viewJobSSRRoot, main');
+      for (const h of [...(pane?.querySelectorAll('h1, h2, [role="heading"]') || [])]) {
+        const cand = cleanJobTitle(h.textContent);
+        if (cand && !ANCHOR.test(cand)) { title = cand; break; }
+      }
       if (!title) {
-        // Fallback: grab the selected job card's title in the split pane or nearest heading inside the right pane.
-        const pane = el.closest('.jobsearch-RightPane, .jobsearch-ViewJobLayout-jobDisplay, #viewJobSSRRoot, main');
-        const h = pane?.querySelector('h2, h1');
-        if (h) title = clean(h.textContent).replace(/\s*[-–—]\s*job\s*post\s*$/i, '').trim();
+        const dt = clean(document.title || '').split(/\s*[-–—|]\s*/)[0];
+        title = cleanJobTitle(dt);
       }
     }
     return { title, company, location: s.location ? txt(s.location) : '', description: d, source: s.name };
@@ -200,10 +206,10 @@ var __shortlistExtract = __shortlistExtract || (() => {
   }
   function nearestTitle(el) {
     for (let a = el, i = 0; a && i < 8; a = a.parentElement, i++) {
-      const h = [...a.querySelectorAll('h1,h2')].find(x => { const t = clean(x.textContent); return t.length > 3 && t.length < 120 && !ANCHOR.test(t); });
-      if (h) return clean(h.textContent);
+      const h = [...a.querySelectorAll('h1,h2')].find(x => { const t = cleanJobTitle(x.textContent); return t && !ANCHOR.test(t); });
+      if (h) return cleanJobTitle(h.textContent);
     }
-    return txt('h1') || document.title;
+    return cleanJobTitle(txt('h1')) || cleanJobTitle(document.title.split(/\s*[-–—|]\s*/)[0]) || document.title;
   }
 
   // 4) Heuristic: densest JD-looking block (textContent only — no layout cost).

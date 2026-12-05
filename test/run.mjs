@@ -60,6 +60,7 @@ assert.equal(formatResumeFilename(model, sampleJob, 'name_role'), 'RAHUL_SHARMA_
 assert.equal(formatResumeFilename(model, sampleJob, 'name_company'), 'RAHUL_SHARMA_Acme_Payments');
 assert.equal(formatResumeFilename(model, sampleJob, 'name_jobid'), 'RAHUL_SHARMA_JR90812');
 assert.ok(!/tailored/i.test(formatResumeFilename(model, sampleJob, 'name_role')));
+assert.equal(formatResumeFilename(model, { ...sampleJob, title: 'Add this job to view your Match Score' }, 'name_role'), 'RAHUL_SHARMA_Software_Engineer');
 
 // Screening question auto-answer assertions (tailored resume + JD + private-field guard)
 const know = buildCandidateKnowledge({
