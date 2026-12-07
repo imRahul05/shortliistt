@@ -701,9 +701,30 @@ async function askPages() {
 $('#pdfBtn').addEventListener('click', async () => {
   if (doc === 'resume' && dedupeModel(model)) { renderEditor(); renderPreview(); }
   if (!(await askPages())) return;
-  const prev = document.title; document.title = fileBase();
+  const fname = fileBase();
+  const prev = document.title;
+  document.title = fname;
+  const inFrame = window.top !== window;
+  // Chrome's Save-as-PDF dialog reads the top-level tab's document.title when printing from an iframe.
+  if (inFrame) {
+    try { window.parent.postMessage({ type: 'shortlist-print-title', title: fname }, '*'); } catch {}
+  }
   const hl = $('#hl').checked; if (hl) { $('#hl').checked = false; renderPreview(); }
-  setTimeout(() => { window.print(); document.title = prev; if (hl) { $('#hl').checked = true; renderPreview(); } }, 150);
+  let restored = false;
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    document.title = prev;
+    if (inFrame) {
+      try { window.parent.postMessage({ type: 'shortlist-print-done' }, '*'); } catch {}
+    }
+    if (hl) { $('#hl').checked = true; renderPreview(); }
+  };
+  setTimeout(() => {
+    window.addEventListener('afterprint', restore, { once: true });
+    window.print();
+    setTimeout(restore, 300);
+  }, 150);
 });
 $('#docxBtn').addEventListener('click', () => {
   if (doc === 'resume' && dedupeModel(model)) { renderEditor(); renderPreview(); }

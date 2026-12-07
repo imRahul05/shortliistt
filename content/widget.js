@@ -740,9 +740,17 @@
     setTimeout(checkConfirmation, 600);
   }).observe(document.documentElement, { childList: true, subtree: true });
   /* ---------- In-page Resume Studio modal drawer (no new tab needed) ---------- */
-  let studioHost = null, studioEscHandler = null;
+  let studioHost = null, studioEscHandler = null, studioMsgHandler = null, studioPrevTitle = null;
+  function restoreStudioTitle() {
+    if (studioPrevTitle !== null) {
+      document.title = studioPrevTitle;
+      studioPrevTitle = null;
+    }
+  }
   function closeStudioOverlay() {
+    restoreStudioTitle();
     if (studioEscHandler) { window.removeEventListener('keydown', studioEscHandler, true); studioEscHandler = null; }
+    if (studioMsgHandler) { window.removeEventListener('message', studioMsgHandler); studioMsgHandler = null; }
     if (studioHost) { studioHost.remove(); studioHost = null; }
   }
   function openStudioOverlay(hash = '') {
@@ -784,15 +792,26 @@
           <button class="btn" id="popout" title="Open in full browser tab">↗ Full tab</button>
           <button class="x" id="close" title="Close (Esc)">${ICON.x}</button>
         </div>
-        <iframe src="${esc(url)}" allow="clipboard-read; clipboard-write"></iframe>
+        <iframe id="frame" src="${esc(url)}" allow="clipboard-read; clipboard-write"></iframe>
       </div>
     </div>`;
+    const iframe = sr.getElementById('frame');
     sr.getElementById('close').addEventListener('click', closeStudioOverlay);
     sr.getElementById('bd').addEventListener('click', e => { if (e.target.id === 'bd') closeStudioOverlay(); });
     sr.getElementById('popout').addEventListener('click', () => {
       closeStudioOverlay();
       send({ type: 'open-studio', newTab: true, hash });
     });
+    studioMsgHandler = e => {
+      if (e.source !== iframe.contentWindow || !e.data) return;
+      if (e.data.type === 'shortlist-print-title' && typeof e.data.title === 'string' && e.data.title.trim()) {
+        if (studioPrevTitle === null) studioPrevTitle = document.title;
+        document.title = e.data.title.trim();
+      } else if (e.data.type === 'shortlist-print-done') {
+        restoreStudioTitle();
+      }
+    };
+    window.addEventListener('message', studioMsgHandler);
     studioEscHandler = e => { if (e.key === 'Escape') closeStudioOverlay(); };
     window.addEventListener('keydown', studioEscHandler, true);
     document.documentElement.appendChild(h);
