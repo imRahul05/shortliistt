@@ -17,6 +17,7 @@
   <nav class="seg" role="tablist">
     <button data-tab="match" class="active">Match</button>
     <button data-tab="apply">Apply</button>
+    <button data-tab="agent">Agent<span class="tab-dot" id="agentDot" hidden></span></button>
     <button data-tab="tracker">Tracker<span class="tab-dot" id="trackDot" hidden></span></button>
     <button data-tab="profile">Profile</button>
   </nav>
@@ -231,6 +232,37 @@
     <div class="card">
       <h3>Recent jobs</h3>
       <ul id="history" class="history"></ul>
+    </div>
+  </section>
+
+  <!-- ============ AGENT ============ -->
+  <section id="tab-agent" hidden>
+    <div class="card" id="agentCard">
+      <h3>Computer-Use Agent <span class="count" id="agentModelBadge"></span></h3>
+      <p class="muted small lead" id="agentHint">Checking local vision model…</p>
+      <textarea id="agentPrompt" rows="3" placeholder="Tell the agent what to do, e.g. Go to LinkedIn, search for Senior Fullstack Engineer jobs in Bengaluru, and open Easy Apply..."></textarea>
+      <div class="agent-chips">
+        <button type="button" class="agent-chip" data-agent-preset="search">Search LinkedIn jobs</button>
+        <button type="button" class="agent-chip" data-agent-preset="fill">Fill this application</button>
+        <button type="button" class="agent-chip" data-agent-preset="recruiters">Find recruiters on LinkedIn</button>
+      </div>
+      <div class="agent-controls">
+        <select id="agentMaxSteps" title="Max steps">
+          <option value="8">8 steps</option>
+          <option value="15" selected>15 steps</option>
+          <option value="25">25 steps</option>
+        </select>
+        <button class="btn ai" id="agentRunBtn" data-icon-l="spark">Run Agent</button>
+        <button class="btn ghost" id="agentResumeBtn" hidden>Resume</button>
+        <button class="btn danger" id="agentStopBtn" hidden>Stop</button>
+      </div>
+      <p class="muted small" style="margin:8px 0 0">Runs locally via your vision model. Automatically pauses before final Submit, Send invite, CAPTCHAs, or logins.</p>
+    </div>
+
+    <div class="card" id="agentLogCard" hidden>
+      <h3>Live steps <span class="count" id="agentStepCount"></span></h3>
+      <div id="agentStatusBanner" class="agent-banner" hidden></div>
+      <div id="agentLog" class="agent-log"></div>
     </div>
   </section>
 

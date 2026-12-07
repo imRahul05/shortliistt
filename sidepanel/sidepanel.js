@@ -78,6 +78,7 @@ function showTab(name) {
   $$('.seg button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   $$('main > section').forEach(s => (s.hidden = s.id !== `tab-${name}`));
   if (name === 'apply') { autoLetter(); refreshForm(); refreshQueue(); }
+  if (name === 'agent') refreshAgent();
   if (name === 'tracker') renderTracker();
 }
 $$('.seg button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
@@ -121,6 +122,7 @@ async function refreshAI() {
   $('#aiInsightsBtn').lastChild.textContent = aiOn() ? ' Generate AI insights' : ' Enable AI to get insights';
   $('#clAiBtn').hidden = $('#qBtn').hidden = !aiOn();
   updateSmartStepBtn();
+  updateAgentModelStatus();
   if (match) runBrief().finally(runAIRequirements);
 }
 function aiSetupHelp() {
@@ -1153,6 +1155,235 @@ async function renderHistory() {
   $('#history').innerHTML = history.slice(0, 20).map(h => `<li><span class="sc ${scoreClass(h.score)}">${h.score}</span><div class="meta"><a href="${esc(h.url)}" target="_blank">${esc(h.title || h.url)}</a><div class="muted small">${esc(h.company || '')}${h.company ? ' · ' : ''}${new Date(h.at).toLocaleDateString()}</div></div></li>`).join('') || '<li class="muted small">Jobs you open appear here.</li>';
 }
 
+/* ---------------- Computer-Use Agent tab ---------------- */
+function updateAgentModelStatus() {
+  const badge = $('#agentModelBadge');
+  const hint = $('#agentHint');
+  if (!badge || !hint) return;
+  const cua = aiEngine?.cua;
+  if (cua?.available) {
+    const name = cua.label || cua.model || 'Vision ready';
+    badge.textContent = name;
+    hint.textContent = `Connected to ${name} at ${cua.baseUrl || 'http://127.0.0.1:8080/v1'}. Describe a task below and the agent will navigate, click, and type locally.`;
+  } else {
+    badge.textContent = 'Offline';
+    hint.textContent = 'No local vision server detected. Start mlx_vlm.server on 127.0.0.1:8080 (e.g. Fara1.5-9B) to run local browser tasks.';
+  }
+}
+
+function agentPresetPrompt(kind) {
+  const role = (S.profile?.targetTitle || job?.title || 'Senior Software Engineer').trim();
+  const loc = (S.profile?.location || '').trim();
+  const company = (job?.company || '').trim();
+  if (kind === 'search') {
+    return `Go to LinkedIn Jobs, search for "${role}"${loc ? ` in ${loc}` : ''}, and open the best matching job with Easy Apply.`;
+  }
+  if (kind === 'fill') {
+    const roleBit = job?.title ? ` for ${job.title}${company ? ` at ${company}` : ''}` : '';
+    return `Fill out this job application form${roleBit} using my profile details and click Next/Continue through each step. Pause before final Submit.`;
+  }
+  if (kind === 'recruiters') {
+    return company
+      ? `Go to LinkedIn and find technical recruiters or hiring managers at ${company} hiring for ${role} roles. Open their profiles and pause before sending any invite.`
+      : `Go to LinkedIn and search for technical recruiters hiring for ${role} roles. Open their profiles and pause before sending any invite.`;
+  }
+  return '';
+}
+
+$$('.agent-chip[data-agent-preset]').forEach(chip => {
+  chip.addEventListener('click', () => {
+    const ta = $('#agentPrompt');
+    if (!ta || ta.disabled) return;
+    ta.value = agentPresetPrompt(chip.dataset.agentPreset);
+    ta.focus();
+  });
+});
+
+function formatAgentTime(ts) {
+  if (!ts) return '';
+  try {
+    return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+function renderAgent(st) {
+  const status = st?.status || (st?.running ? 'running' : 'idle');
+  const isRunning = status === 'running';
+  const isPaused = status === 'paused' || status === 'stopped';
+  const isDone = status === 'done' || status === 'completed';
+  const isError = status === 'error';
+  const steps = Array.isArray(st?.steps) ? st.steps : (Array.isArray(st?.log) ? st.log : []);
+
+  const dot = $('#agentDot');
+  if (dot) {
+    dot.hidden = !isRunning;
+    dot.classList.toggle('pulsing', isRunning);
+  }
+
+  const runBtn = $('#agentRunBtn');
+  const resumeBtn = $('#agentResumeBtn');
+  const stopBtn = $('#agentStopBtn');
+  const promptEl = $('#agentPrompt');
+  const maxEl = $('#agentMaxSteps');
+  if (runBtn) { runBtn.hidden = isRunning; runBtn.disabled = isRunning; }
+  if (stopBtn) stopBtn.hidden = !isRunning;
+  if (resumeBtn) resumeBtn.hidden = !isPaused;
+  if (promptEl) {
+    promptEl.disabled = isRunning;
+    if (st?.goal && !promptEl.value.trim() && document.activeElement !== promptEl) {
+      promptEl.value = st.goal;
+    }
+  }
+  if (maxEl) maxEl.disabled = isRunning;
+  $$('.agent-chip').forEach(c => (c.disabled = isRunning));
+
+  const logCard = $('#agentLogCard');
+  if (logCard) logCard.hidden = !steps.length && !isRunning && !isPaused && !isDone && !isError;
+
+  const stepCountEl = $('#agentStepCount');
+  if (stepCountEl) {
+    const cur = st?.step ?? steps.length;
+    const max = st?.maxSteps;
+    stepCountEl.textContent = max ? `${cur}/${max}` : (steps.length ? `${steps.length} step${steps.length === 1 ? '' : 's'}` : '');
+  }
+
+  const banner = $('#agentStatusBanner');
+  if (banner) {
+    if (isRunning) {
+      banner.hidden = false;
+      banner.className = 'agent-banner running';
+      const label = st?.statusText || st?.reason || 'Looking at the page…';
+      banner.innerHTML = `<span class="spinner"></span><span class="ab-txt"><b>Running</b>${st?.model ? ` · ${esc(st.model)}` : ''} — ${esc(label)}</span>`;
+    } else if (isPaused) {
+      banner.hidden = false;
+      banner.className = 'agent-banner paused';
+      const msg = st?.reason || 'Paused for your review. Complete any sensitive step on the page, then click Resume.';
+      banner.innerHTML = `<span class="ab-ico">⏸</span><span class="ab-txt">${esc(msg)}</span>`;
+    } else if (isDone) {
+      banner.hidden = false;
+      banner.className = 'agent-banner done';
+      const msg = st?.reason || 'Goal completed.';
+      banner.innerHTML = `<span class="ab-ico">✓</span><span class="ab-txt">${esc(msg)}</span>`;
+    } else if (isError) {
+      banner.hidden = false;
+      banner.className = 'agent-banner error';
+      const msg = st?.error || st?.reason || 'Agent stopped with an error.';
+      banner.innerHTML = `<span class="ab-ico">✕</span><span class="ab-txt">${esc(msg)}</span>`;
+    } else {
+      banner.hidden = true;
+      banner.className = 'agent-banner';
+      banner.innerHTML = '';
+    }
+  }
+
+  const logEl = $('#agentLog');
+  if (logEl) {
+    logEl.innerHTML = steps.map((s, idx) => {
+      const act = String(s?.action || (s?.error ? 'error' : 'step')).trim();
+      const actCls = act.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+      const num = s?.step ?? (idx + 1);
+      const detail = [
+        s?.target ? `“${s.target}”` : '',
+        (s?.text || s?.value) ? `= “${String(s.text || s.value).slice(0, 60)}”` : '',
+        s?.url ? s.url : '',
+      ].filter(Boolean).join(' ');
+      const note = s?.error || s?.reason || s?.thought || '';
+      const tm = formatAgentTime(s?.at);
+      return `<div class="agent-step">
+        <div class="agent-step-head">
+          <span class="agent-step-num">#${esc(String(num))}</span>
+          <span class="agent-act ${esc(actCls)}">${esc(act)}</span>
+          ${detail ? `<span class="agent-step-target" title="${esc(detail)}">${esc(detail)}</span>` : ''}
+          ${tm ? `<span class="agent-step-time">${esc(tm)}</span>` : ''}
+        </div>
+        ${note ? `<div class="agent-step-thought">${esc(note)}</div>` : ''}
+      </div>`;
+    }).join('');
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+}
+
+async function refreshAgent() {
+  let st = null;
+  const r = await chrome.runtime.sendMessage({ type: 'agent-status' }).catch(() => null);
+  if (r && (r.state || r.status || Array.isArray(r.steps))) {
+    st = r.state || r;
+  } else {
+    const res = await chrome.storage.session.get('visualAgent').catch(() => ({}));
+    st = res?.visualAgent || null;
+  }
+  renderAgent(st);
+}
+
+async function startAgent() {
+  const goal = ($('#agentPrompt')?.value || '').trim();
+  if (!goal) {
+    toast('Describe what you want the agent to do first');
+    $('#agentPrompt')?.focus();
+    return;
+  }
+  const maxSteps = Number($('#agentMaxSteps')?.value) || 15;
+  const t = await activeTab();
+  const btn = $('#agentRunBtn');
+  busy(btn, true, 'Starting…');
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'agent-start', tabId: t?.id, goal, maxSteps });
+    if (r?.ok === false || r?.error) {
+      toast(r.error || 'Could not start agent', 4000);
+      if (r?.state) renderAgent(r.state);
+    } else if (r?.state) {
+      renderAgent(r.state);
+    } else {
+      await refreshAgent();
+    }
+  } catch (e) {
+    toast(e.message || 'Could not start agent', 4000);
+  } finally {
+    busy(btn, false);
+  }
+}
+
+$('#agentRunBtn')?.addEventListener('click', startAgent);
+$('#agentPrompt')?.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+    e.preventDefault();
+    startAgent();
+  }
+});
+
+$('#agentResumeBtn')?.addEventListener('click', async () => {
+  const t = await activeTab();
+  const btn = $('#agentResumeBtn');
+  busy(btn, true, 'Resuming…');
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'agent-resume', tabId: t?.id, extraSteps: 10 });
+    if (r?.ok === false || r?.error) toast(r.error || 'Could not resume agent', 3500);
+    if (r?.state) renderAgent(r.state);
+    else await refreshAgent();
+  } catch (e) {
+    toast(e.message || 'Could not resume agent', 3500);
+  } finally {
+    busy(btn, false);
+  }
+});
+
+$('#agentStopBtn')?.addEventListener('click', async () => {
+  const btn = $('#agentStopBtn');
+  busy(btn, true, 'Stopping…');
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'agent-stop' });
+    if (r?.state) renderAgent(r.state);
+    else await refreshAgent();
+    toast('Agent stopped');
+  } catch (e) {
+    toast(e.message || 'Could not stop agent', 3000);
+  } finally {
+    busy(btn, false);
+  }
+});
+
 /* ---------------- Profile: resume (single + multi-resume library up to 12) ---------------- */
 const MAX_RESUMES = 12;
 const drop = $('#drop');
@@ -1650,6 +1881,7 @@ chrome.storage.onChanged.addListener((ch, area) => {
   if (area === 'session') {
     if (ch.pendingAction?.newValue) maybePending();
     if (ch.queueRunner) { queueRunner = ch.queueRunner.newValue || null; renderQueue(); }
+    if (ch.visualAgent) renderAgent(ch.visualAgent.newValue || null);
     return;
   }
   if (area === 'local' && ch.applications) { renderTracker(); renderTrackRow(); }
@@ -1786,6 +2018,7 @@ renderStructured();
 renderPhoto();
 renderTracker();
 if (location.hash === '#apply') showTab('apply');
+if (location.hash === '#agent') showTab('agent');
 if (location.hash === '#tracker') showTab('tracker');
 if (location.hash === '#profile') showTab('profile');
 $('#setWidget').checked = S.settings.widget !== false;
@@ -1801,6 +2034,7 @@ $('#setAI').checked = S.settings.useAI;
 renderLocalAISettings();
 renderHistory();
 refreshQueue();
+refreshAgent();
 await refreshAI();
 if (S.resume?.text && !S.resume.detected?.aiSkills && aiOn()) enhanceWithAI();
 scan();

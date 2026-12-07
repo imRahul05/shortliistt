@@ -188,4 +188,12 @@ const faraSubmitGuard = parseVisualAction(
 );
 assert.equal(faraSubmitGuard.action, 'pause_for_user');
 
+const faraVisit = parseVisualAction('{"action":"visit_url","url":"linkedin.com/jobs/"}');
+assert.equal(faraVisit.action, 'visit_url');
+assert.equal(faraVisit.url, 'https://linkedin.com/jobs/');
+assert.equal(parseVisualAction('{"action":"web_search","query":"Senior React Engineer Bengaluru"}').action, 'web_search');
+assert.equal(parseVisualAction('{"action":"press_key","key":"Enter"}').key, 'Enter');
+assert.equal(parseVisualAction('{"action":"wait","seconds":99}').seconds, 8);
+assert.equal(parseVisualAction('<thought>Click Send invitation to connect.</thought>{"action":"click","coordinate":[400,300]}').action, 'pause_for_user');
+
 console.log('ALL ASSERTIONS PASSED');

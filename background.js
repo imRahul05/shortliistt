@@ -567,17 +567,59 @@ async function smartStepForTab(tabId) {
   return { ok: true, ...fill, advanced: false, readyToSubmit: false };
 }
 
-async function visualStepForTab(tabId, { goal = '', history = [] } = {}) {
-  const engine = await getActiveAIEngine();
-  let cua = engine?.cua?.available ? engine.cua : null;
-  if (!cua) {
-    const p = await probeLocalAI('', { autoDiscover: true }).catch(() => null);
-    if (p?.ok) cua = { baseUrl: p.baseUrl, model: p.activeModel, label: p.activeModel };
+let agentAbort = null, agentRunning = false;
+
+function sleep(ms, signal = null) {
+  return new Promise(resolve => {
+    if (signal?.aborted) return resolve();
+    const onAbort = () => { clearTimeout(t); resolve(); };
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function saveAgentState(st) {
+  await chrome.storage.session.set({ visualAgent: st }).catch(() => {});
+}
+
+async function waitTabComplete(tabId, timeoutMs = 8000, signal = null) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline && !signal?.aborted) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) return;
+    if (tab.status === 'complete') break;
+    await sleep(250, signal);
   }
+  if (!signal?.aborted) await sleep(500, signal);
+}
+
+async function captureCleanScreenshot(tabId, windowId) {
+  await chrome.tabs.sendMessage(tabId, { type: 'agent-capture-prep', hide: true }, { frameId: 0 }).catch(() => {});
+  try {
+    await sleep(60);
+    return await chrome.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 78 });
+  } finally {
+    await chrome.tabs.sendMessage(tabId, { type: 'agent-capture-prep', hide: false }, { frameId: 0 }).catch(() => {});
+  }
+}
+
+async function resolveCuaServer() {
+  const engine = await getActiveAIEngine().catch(() => null);
+  if (engine?.cua?.available) return engine.cua;
+  const p = await probeLocalAI('', { autoDiscover: true }).catch(() => null);
+  if (p?.ok) return { baseUrl: p.baseUrl, model: p.activeModel, label: p.activeModel };
+  return null;
+}
+
+async function visualStepForTab(tabId, { goal = '', history = [] } = {}) {
+  const cua = await resolveCuaServer();
   if (!cua) throw new Error('No local vision server (e.g. mlx_vlm.server on 127.0.0.1:8080) detected.');
 
   const tab = await chrome.tabs.get(tabId);
-  const screenshotDataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 78 });
+  const screenshotDataUrl = await captureCleanScreenshot(tabId, tab.windowId);
   const vpRes = await chrome.scripting.executeScript({
     target: { tabId },
     func: () => ({ w: window.innerWidth, h: window.innerHeight }),
@@ -592,6 +634,7 @@ async function visualStepForTab(tabId, { goal = '', history = [] } = {}) {
     act = await askVisualStep({
       screenshotDataUrl,
       goal: goal || 'Advance this job application form one step (fill visible fields or click Next/Continue). Stop before final Submit.',
+      currentUrl: tab.url || '',
       history,
       profile,
       viewport,
@@ -641,6 +684,213 @@ async function visualStepForTab(tabId, { goal = '', history = [] } = {}) {
     error: execRes.error || '',
     model: cua.model,
   };
+}
+
+async function runVisualAgentLoop({ tabId, goal, maxSteps = 12, resumeState = null } = {}) {
+  try { agentAbort?.abort(); } catch {}
+  const ac = new AbortController();
+  agentAbort = ac;
+  agentRunning = true;
+
+  const cap = Math.max(1, Number(maxSteps) || resumeState?.maxSteps || 12);
+  const resolvedGoal = String(goal || resumeState?.goal || '').trim()
+    || 'Advance this job application form. Stop before final Submit.';
+
+  const cua = await resolveCuaServer();
+  if (!cua) {
+    const errState = {
+      status: 'error',
+      goal: resolvedGoal,
+      tabId,
+      step: resumeState?.step || 0,
+      maxSteps: cap,
+      model: '',
+      reason: 'No local vision server (mlx_vlm.server on 127.0.0.1:8080) detected.',
+      steps: Array.isArray(resumeState?.steps) ? [...resumeState.steps] : [],
+    };
+    await saveAgentState(errState);
+    if (agentAbort === ac) { agentRunning = false; agentAbort = null; }
+    return errState;
+  }
+
+  const state = resumeState
+    ? {
+        ...resumeState,
+        status: 'running',
+        goal: resolvedGoal,
+        tabId: tabId ?? resumeState.tabId,
+        maxSteps: cap,
+        model: cua.model || resumeState.model || '',
+        reason: '',
+        steps: Array.isArray(resumeState.steps) ? [...resumeState.steps] : [],
+      }
+    : {
+        status: 'running',
+        goal: resolvedGoal,
+        tabId,
+        step: 0,
+        maxSteps: cap,
+        model: cua.model || '',
+        reason: '',
+        steps: [],
+      };
+
+  try {
+    await saveAgentState(state);
+
+    while (agentRunning && !ac.signal.aborted && state.step < state.maxSteps) {
+      state.step += 1;
+      state.status = 'running';
+      await saveAgentState(state);
+
+      const tab = await chrome.tabs.get(state.tabId).catch(() => null);
+      if (!tab) {
+        state.status = 'error';
+        state.reason = 'Target tab is no longer open.';
+        await saveAgentState(state);
+        break;
+      }
+
+      const screenshotDataUrl = await captureCleanScreenshot(state.tabId, tab.windowId);
+      if (ac.signal.aborted) break;
+
+      const vpRes = await chrome.scripting.executeScript({
+        target: { tabId: state.tabId },
+        func: () => ({ w: window.innerWidth, h: window.innerHeight }),
+      }).catch(() => []);
+      const viewport = vpRes?.[0]?.result || { w: 1280, h: 800 };
+      const { profile } = await mergedAutofillProfile();
+      const history = state.steps.slice(-8).map(s => ({
+        step: s.step,
+        action: s.action,
+        target: s.target,
+        thought: s.thought,
+        status: s.status,
+      }));
+
+      const stepAc = new AbortController();
+      const onParentAbort = () => stepAc.abort();
+      ac.signal.addEventListener('abort', onParentAbort, { once: true });
+      const tmr = setTimeout(() => stepAc.abort(), 45000);
+      let act;
+      try {
+        act = await askVisualStep({
+          screenshotDataUrl,
+          goal: state.goal,
+          currentUrl: tab.url || '',
+          history,
+          profile,
+          viewport,
+          baseUrl: cua.baseUrl,
+          model: cua.model,
+        }, { signal: stepAc.signal });
+      } finally {
+        clearTimeout(tmr);
+        ac.signal.removeEventListener('abort', onParentAbort);
+      }
+
+      if (ac.signal.aborted) break;
+
+      const action = String(act?.action || '').trim();
+      const thought = String(act?.thought || '').trim();
+
+      if (action === 'visit_url') {
+        const url = String(act.url || '').trim();
+        if (!/^https?:\/\//i.test(url)) {
+          state.steps.push({ step: state.step, action: 'visit_url', target: url, thought: thought || 'Invalid URL', status: 'error', at: Date.now() });
+          await saveAgentState(state);
+          await sleep(500, ac.signal);
+          continue;
+        }
+        await chrome.tabs.update(state.tabId, { url });
+        await waitTabComplete(state.tabId, 8000, ac.signal);
+        state.steps.push({ step: state.step, action: 'visit_url', target: url, thought, status: 'ok', at: Date.now() });
+        await saveAgentState(state);
+      } else if (action === 'web_search') {
+        const query = String(act.query || act.text || '').trim();
+        const url = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+        await chrome.tabs.update(state.tabId, { url });
+        await waitTabComplete(state.tabId, 8000, ac.signal);
+        state.steps.push({ step: state.step, action: 'web_search', target: query, thought, status: 'ok', at: Date.now() });
+        await saveAgentState(state);
+      } else if (action === 'wait') {
+        const secs = Math.max(0.5, Math.min(15, Number(act.seconds) || 2));
+        await sleep(secs * 1000, ac.signal);
+        state.steps.push({ step: state.step, action: 'wait', target: `${secs}s`, thought, status: 'ok', at: Date.now() });
+        await saveAgentState(state);
+      } else if (action === 'pause_for_user') {
+        const reason = act.reason || thought || 'Paused for your review.';
+        state.steps.push({ step: state.step, action: 'pause_for_user', target: '', thought: thought || reason, status: 'paused', at: Date.now() });
+        state.status = 'paused';
+        state.reason = reason;
+        await saveAgentState(state);
+        break;
+      } else if (action === 'done') {
+        const reason = act.reason || thought || 'Goal completed.';
+        state.steps.push({ step: state.step, action: 'done', target: '', thought: thought || reason, status: 'done', at: Date.now() });
+        state.status = 'done';
+        state.reason = reason;
+        await saveAgentState(state);
+        break;
+      } else if (action === 'click' || action === 'type' || action === 'press_key' || action === 'scroll') {
+        const execRes = (await chrome.scripting.executeScript({
+          target: { tabId: state.tabId, frameIds: [0] },
+          func: executeVisualAction,
+          args: [act],
+        }).catch(e => [{ result: { ok: false, error: e?.message || String(e) } }]))?.[0]?.result || {};
+
+        if (execRes.pausedForSubmit) {
+          state.steps.push({ step: state.step, action, target: execRes.label || 'Submit', thought, status: 'paused', at: Date.now() });
+          state.status = 'paused';
+          state.reason = `Paused before "${execRes.label}" — review and click Submit yourself.`;
+          await saveAgentState(state);
+          break;
+        }
+        if (execRes.ok) {
+          await recordTabStep(state.tabId, `Visual: ${action} ${execRes.label || ''}`.trim()).catch(() => {});
+        }
+        state.steps.push({
+          step: state.step,
+          action,
+          target: execRes.label || act.text || act.key || act.direction || '',
+          thought: thought || execRes.error || '',
+          status: execRes.ok ? 'ok' : 'error',
+          at: Date.now(),
+        });
+        await saveAgentState(state);
+        await sleep(1100, ac.signal);
+      } else {
+        state.steps.push({ step: state.step, action: action || 'unknown', target: '', thought: thought || `Unsupported action: ${action}`, status: 'error', at: Date.now() });
+        await saveAgentState(state);
+        await sleep(500, ac.signal);
+      }
+    }
+
+    if (ac.signal.aborted && state.status === 'running') {
+      state.status = 'stopped';
+      state.reason = state.reason || 'Stopped by user.';
+      await saveAgentState(state);
+    } else if (state.status === 'running' && state.step >= state.maxSteps) {
+      state.status = 'paused';
+      state.reason = `Reached ${state.maxSteps} steps — click Resume to continue.`;
+      await saveAgentState(state);
+    }
+  } catch (err) {
+    if (ac.signal.aborted) {
+      state.status = 'stopped';
+      state.reason = state.reason || 'Stopped by user.';
+    } else {
+      state.status = 'error';
+      state.reason = err?.message || String(err);
+    }
+    await saveAgentState(state);
+  } finally {
+    if (agentAbort === ac) {
+      agentRunning = false;
+      agentAbort = null;
+    }
+  }
+  return state;
 }
 
 async function inlineDraftAnswerForTab(tabId, { question = '', currentText = '', mode = 'default' } = {}) {
@@ -784,6 +1034,64 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg?.type === 'autofill' && formTab != null) { autofillTab(formTab, { selectedIds: msg.selectedIds, overwrite: msg.overwrite, agreeTerms: msg.agreeTerms, smartAI: !!msg.smartAI }).then(reply, e => reply({ error: e.message })); return true; }
   if (msg?.type === 'smart-step' && formTab != null) { smartStepForTab(formTab).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'visual-step' && formTab != null) { visualStepForTab(formTab, { goal: msg.goal || '', history: msg.history || [] }).then(reply, e => reply({ ok: false, error: e.message })); return true; }
+  if (msg?.type === 'agent-start') {
+    (async () => {
+      let targetTab = formTab;
+      if (targetTab == null) {
+        const [t] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+        targetTab = t?.id ?? null;
+      }
+      if (targetTab == null) return reply({ ok: false, error: 'No active tab.' });
+      const goal = String(msg.goal || '').trim();
+      const maxSteps = Math.max(1, Number(msg.maxSteps) || 12);
+      runVisualAgentLoop({ tabId: targetTab, goal, maxSteps }).catch(() => {});
+      reply({ ok: true });
+    })().catch(e => reply({ ok: false, error: e?.message || String(e) }));
+    return true;
+  }
+  if (msg?.type === 'agent-resume') {
+    (async () => {
+      const { visualAgent } = await chrome.storage.session.get('visualAgent');
+      if (!visualAgent) return reply({ ok: false, error: 'No visual agent session to resume.' });
+      let targetTab = msg.tabId ?? visualAgent.tabId ?? formTab;
+      if (targetTab == null) {
+        const [t] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+        targetTab = t?.id ?? null;
+      }
+      if (targetTab == null) return reply({ ok: false, error: 'No target tab.' });
+      const extra = Math.max(1, Number(msg.extraSteps) || 10);
+      const maxSteps = visualAgent.step >= visualAgent.maxSteps
+        ? visualAgent.maxSteps + extra
+        : visualAgent.maxSteps;
+      runVisualAgentLoop({
+        tabId: targetTab,
+        goal: msg.goal || visualAgent.goal,
+        maxSteps,
+        resumeState: { ...visualAgent, maxSteps },
+      }).catch(() => {});
+      reply({ ok: true });
+    })().catch(e => reply({ ok: false, error: e?.message || String(e) }));
+    return true;
+  }
+  if (msg?.type === 'agent-stop') {
+    (async () => {
+      agentRunning = false;
+      try { agentAbort?.abort(); } catch {}
+      agentAbort = null;
+      const { visualAgent } = await chrome.storage.session.get('visualAgent');
+      if (visualAgent) {
+        await saveAgentState({ ...visualAgent, status: 'stopped', reason: 'Stopped by user.' });
+      }
+      reply({ ok: true });
+    })().catch(e => reply({ ok: false, error: e?.message || String(e) }));
+    return true;
+  }
+  if (msg?.type === 'agent-status') {
+    chrome.storage.session.get('visualAgent')
+      .then(({ visualAgent }) => reply({ ok: true, agent: visualAgent || null }))
+      .catch(e => reply({ ok: false, error: e?.message || String(e) }));
+    return true;
+  }
   if (msg?.type === 'quick-tailor' && formTab != null) { quickTailorForTab(formTab).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'cover-letter-fill' && formTab != null) { coverLetterForTab(formTab, { userPrompt: msg.userPrompt || '' }).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'inline-draft-answer' && formTab != null) {

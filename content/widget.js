@@ -1039,6 +1039,12 @@
   // A job detected inside an iframe of this page, manual force-scan, studio drawer, in-page panel drawer, or side panel notifications.
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (!alive) return;
+    if (msg?.type === 'agent-capture-prep') {
+      if (drawerHost) drawerHost.style.visibility = msg.hide ? 'hidden' : '';
+      if (host) host.style.visibility = msg.hide ? 'hidden' : '';
+      reply?.({ ok: true });
+      return;
+    }
     if (msg?.type === 'toggle-panel-drawer') { togglePanelDrawer(); reply?.({ ok: true, open: isDrawerOpen() }); return; }
     if (msg?.type === 'open-panel-drawer') { openPanelDrawer(); reply?.({ ok: true, open: true }); return; }
     if (msg?.type === 'open-studio-overlay') { openStudioOverlay(msg.hash || ''); reply?.({ ok: true }); return; }
