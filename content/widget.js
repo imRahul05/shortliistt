@@ -739,9 +739,70 @@
     if (!NON_JOB_HOST.test(location.hostname) || isMultiPurposeForm()) scheduleForm(900);
     setTimeout(checkConfirmation, 600);
   }).observe(document.documentElement, { childList: true, subtree: true });
-  // A job detected inside an iframe of this page, manual force-scan, or side panel open/close notifications.
-  chrome.runtime.onMessage.addListener(msg => {
+  /* ---------- In-page Resume Studio modal drawer (no new tab needed) ---------- */
+  let studioHost = null, studioEscHandler = null;
+  function closeStudioOverlay() {
+    if (studioEscHandler) { window.removeEventListener('keydown', studioEscHandler, true); studioEscHandler = null; }
+    if (studioHost) { studioHost.remove(); studioHost = null; }
+  }
+  function openStudioOverlay(hash = '') {
+    closeStudioOverlay();
+    const url = chrome.runtime.getURL('studio/studio.html' + (hash || ''));
+    const h = document.createElement('shortlist-studio-modal');
+    h.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;display:block;';
+    if (settings.theme === 'light' || settings.theme === 'dark') h.dataset.theme = settings.theme;
+    const sr = h.attachShadow({ mode: 'open' });
+    const title = hash === '#letter' ? 'Cover Letter Studio' : 'Resume Studio';
+    sr.innerHTML = `<style>
+      :host{--bg:#fff;--fg:#0a0a0b;--mut:#6b6b74;--line:#e6e6ea;--soft:#f4f4f6}
+      @media (prefers-color-scheme:dark){:host(:not([data-theme=light])){--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25}}
+      :host([data-theme=dark]){--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25}
+      *{box-sizing:border-box;margin:0}
+      .bd{position:fixed;inset:0;background:rgba(9,9,11,.54);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:20px;animation:fade .18s ease-out;font:13px/1.4 "Shortlist Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--fg)}
+      @keyframes fade{from{opacity:0}to{opacity:1}}
+      .sh{width:min(95vw,1400px);height:min(93vh,960px);background:var(--bg);border:1px solid var(--line);border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.42),0 2px 10px rgba(0,0,0,.18);display:flex;flex-direction:column;overflow:hidden;animation:pop .22s cubic-bezier(.22,1,.36,1)}
+      @keyframes pop{from{opacity:0;transform:translateY(14px) scale(.985)}to{opacity:1;transform:none}}
+      .bar{height:44px;flex:none;display:flex;align-items:center;gap:10px;padding:0 12px 0 14px;background:var(--bg);border-bottom:1px solid var(--line);user-select:none}
+      .mark{width:20px;height:20px;border-radius:6px;background:var(--fg);display:grid;place-items:center;flex:none}
+      .mark svg{width:12px;height:12px;stroke:var(--bg)}
+      .ttl{font-weight:600;font-size:13px;letter-spacing:-.01em}
+      .hint{color:var(--mut);font-size:11.5px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .btn{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border-radius:7px;font-size:12px;font-weight:500;color:var(--fg);background:var(--soft);border:1px solid var(--line);transition:background .15s,opacity .15s}
+      .btn:hover{opacity:.85}
+      .x{all:unset;cursor:pointer;width:28px;height:28px;display:grid;place-items:center;border-radius:7px;color:var(--mut);transition:background .15s,color .15s}
+      .x:hover{background:var(--soft);color:var(--fg)}
+      .x svg{width:15px;height:15px}
+      iframe{width:100%;flex:1;border:0;display:block;background:var(--bg)}
+      @media (prefers-reduced-motion:reduce){.bd,.sh{animation:none!important}}
+    </style>
+    <div class="bd" id="bd">
+      <div class="sh" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+        <div class="bar">
+          <span class="mark">${ICON.mark}</span>
+          <span class="ttl">${esc(title)}</span>
+          <span class="hint">Editing right on this page · Esc to close</span>
+          <button class="btn" id="popout" title="Open in full browser tab">↗ Full tab</button>
+          <button class="x" id="close" title="Close (Esc)">${ICON.x}</button>
+        </div>
+        <iframe src="${esc(url)}" allow="clipboard-read; clipboard-write"></iframe>
+      </div>
+    </div>`;
+    sr.getElementById('close').addEventListener('click', closeStudioOverlay);
+    sr.getElementById('bd').addEventListener('click', e => { if (e.target.id === 'bd') closeStudioOverlay(); });
+    sr.getElementById('popout').addEventListener('click', () => {
+      closeStudioOverlay();
+      send({ type: 'open-studio', newTab: true, hash });
+    });
+    studioEscHandler = e => { if (e.key === 'Escape') closeStudioOverlay(); };
+    window.addEventListener('keydown', studioEscHandler, true);
+    document.documentElement.appendChild(h);
+    studioHost = h;
+  }
+
+  // A job detected inside an iframe of this page, manual force-scan, studio drawer, or side panel open/close notifications.
+  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (!alive) return;
+    if (msg?.type === 'open-studio-overlay') { openStudioOverlay(msg.hash || ''); reply?.({ ok: true }); return; }
     if (msg?.type === 'force-scan-form') { runForm(true); return; }
     if (msg?.type === 'panel-state') {
       const next = !!msg.open;

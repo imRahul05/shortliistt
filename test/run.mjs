@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { JOB, RESUME } from './fixtures.mjs';
 import { analyzeJob, matchJob, scoreJobCard, pickBestResume } from '../lib/matcher.js';
-import { parseResumeModel, modelToText, modelSections, renderResumeHTML, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename } from '../lib/resume-model.js';
-import { cleanResumeText } from '../lib/resume-parser.js';
+import { parseResumeModel, modelToText, modelSections, renderResumeHTML, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, dedupeModel } from '../lib/resume-model.js';
+import { cleanResumeText, stripIconGlyphs } from '../lib/resume-parser.js';
 import { sanitizeCompany, fillValues } from '../lib/ai-guide.js';
 import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from '../lib/screening.js';
 import { md } from '../lib/ui.js';
@@ -111,4 +111,28 @@ const bestForJava = pickBestResume(JOB, aiRes, [javaRes, aiRes], {}, {}, false);
 console.log('MULTI-RESUME PICKS:', { aiJob: bestForAI.best.label, aiScore: bestForAI.result.score, javaJob: bestForJava.best.label, javaScore: bestForJava.result.score });
 assert.equal(bestForAI.best.label, 'AI / Python');
 assert.equal(bestForJava.best.label, 'Java Backend');
+
+// Icon-font glyph cleanup & deduplication assertions
+const dirtyContact = '§ [github.com/imRahul05](https://github.com/imRahul05) | ï [linkedin.com/in/imrahul05](https://linkedin.com/in/imrahul05) | ¹ [imrahul.me](https://imrahul.me/) | # [imrahul2516@gmail.com](mailto:imrahul2516@gmail.com)';
+const cleanedContact = stripIconGlyphs(dirtyContact);
+assert.equal(cleanedContact, '[github.com/imRahul05](https://github.com/imRahul05) | [linkedin.com/in/imrahul05](https://linkedin.com/in/imrahul05) | [imrahul.me](https://imrahul.me/) | [imrahul2516@gmail.com](mailto:imrahul2516@gmail.com)');
+assert.ok(!/[§ï¹#]/.test(cleanedContact), `Unexpected icon glyph in: ${cleanedContact}`);
+
+const dupModel = {
+  name: 'Rahul Kumar',
+  headline: 'Senior Software Engineer Engineer',
+  contact: dirtyContact,
+  sections: [
+    { id: 's1', kind: 'summary', title: 'Summary', body: 'Experienced backend engineer building scalable APIs. Experienced backend engineer building scalable APIs. Focused on cloud cloud reliability.' },
+    { id: 's2', kind: 'skills', title: 'Skills', body: 'Languages: Java, Python, java, Go, Python\nCloud: AWS, Docker, AWS' },
+    { id: 's3', kind: 'experience', title: 'Experience', body: 'Acme Corp — Senior Engineer\n- Built built scalable microservices in Java.\n- Built scalable microservices in Java.\n- Reduced p99 latency by 40%.' },
+  ],
+};
+dedupeModel(dupModel);
+assert.equal(dupModel.headline, 'Senior Software Engineer');
+assert.ok(!/[§ï¹#]/.test(dupModel.contact));
+assert.equal(dupModel.sections[0].body, 'Experienced backend engineer building scalable APIs. Focused on cloud reliability.');
+assert.equal(dupModel.sections[1].body, 'Languages: Java, Python, Go\nCloud: AWS, Docker');
+assert.equal(dupModel.sections[2].body, 'Acme Corp — Senior Engineer\n- Built scalable microservices in Java.\n- Reduced p99 latency by 40%.');
+
 console.log('ALL ASSERTIONS PASSED');

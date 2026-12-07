@@ -2,7 +2,7 @@ import { getState, save } from '../lib/storage.js';
 import { analyzeJob, matchJob, findSkillOccurrences, effectiveProfile, candidateSkills } from '../lib/matcher.js';
 import { stripRich } from '../lib/resume-parser.js';
 import { tokenize, stem } from '../lib/text.js';
-import { parseResumeModel, modelToText, modelSections, renderResumeHTML, RESUME_CSS, RESUME_FONTS, buildHighlighter, reorderSkills, addSkills, alignHeadline, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, newSection, inline, listBullets, setBullet, removeBullets, weakestBullets, sameFacts, bulletRelevance, missingFromResume, addEntry, entryForRole } from '../lib/resume-model.js';
+import { parseResumeModel, modelToText, modelSections, renderResumeHTML, RESUME_CSS, RESUME_FONTS, buildHighlighter, reorderSkills, addSkills, alignHeadline, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, dedupeModel, newSection, inline, listBullets, setBullet, removeBullets, weakestBullets, sameFacts, bulletRelevance, missingFromResume, addEntry, entryForRole } from '../lib/resume-model.js';
 import { modelToDocx, letterToDocx } from '../lib/docx.js';
 import { templateLetter, defaultLetterMeta, relevantEntries } from '../lib/letter.js';
 import { aiAvailability, aiSummary, aiBullets, aiCoverLetter, aiWeave, aiCondense, proofreadAvailable, proofreadLines, diffWords } from '../lib/ai.js';
@@ -442,7 +442,9 @@ $('#autoBtn').addEventListener('click', async () => {
       }
     }
 
-    // Final reorder, render, persist, and transparent summary.
+    // Final deduplication, reorder, render, persist, and transparent summary.
+    const dupFixes = dedupeModel(model);
+    if (dupFixes) changes.push(`cleaned ${dupFixes} duplicate${dupFixes === 1 ? '' : 's'}`);
     match = matchOf(model);
     orderAll(model);
     renderEditor(); renderPreview(); rescore();
@@ -697,13 +699,20 @@ async function askPages() {
 }
 
 $('#pdfBtn').addEventListener('click', async () => {
+  if (doc === 'resume' && dedupeModel(model)) { renderEditor(); renderPreview(); }
   if (!(await askPages())) return;
   const prev = document.title; document.title = fileBase();
   const hl = $('#hl').checked; if (hl) { $('#hl').checked = false; renderPreview(); }
   setTimeout(() => { window.print(); document.title = prev; if (hl) { $('#hl').checked = true; renderPreview(); } }, 150);
 });
-$('#docxBtn').addEventListener('click', () => download(fileBase() + '.docx', doc === 'resume' ? modelToDocx(model) : letterToDocx(model, letter)));
-$('#txtBtn').addEventListener('click', () => download(fileBase() + '.txt', doc === 'resume' ? modelToText(model) : [letter.date, letter.recipient, letter.body].filter(Boolean).join('\n\n')));
+$('#docxBtn').addEventListener('click', () => {
+  if (doc === 'resume' && dedupeModel(model)) { renderEditor(); renderPreview(); }
+  download(fileBase() + '.docx', doc === 'resume' ? modelToDocx(model) : letterToDocx(model, letter));
+});
+$('#txtBtn').addEventListener('click', () => {
+  if (doc === 'resume' && dedupeModel(model)) { renderEditor(); renderPreview(); }
+  download(fileBase() + '.txt', doc === 'resume' ? modelToText(model) : [letter.date, letter.recipient, letter.body].filter(Boolean).join('\n\n'));
+});
 $('#resetBtn').addEventListener('click', () => {
   if (!source() || !confirm('Discard all edits for this job and reload your uploaded resume?')) return;
   model = fresh(); renderEditor(); changed();

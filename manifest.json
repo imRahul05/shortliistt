@@ -68,7 +68,8 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "lib/fonts/Geist-Variable.woff2"
+        "lib/fonts/Geist-Variable.woff2",
+        "studio/studio.html"
       ],
       "matches": [
         "http://*/*",

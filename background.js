@@ -1,6 +1,6 @@
 // Service worker: scores jobs detected by the content script, sets the toolbar badge, opens the side panel.
 import { analyzeJob, matchJob, scoreJobCard, pickBestResume, allResumes, effectiveProfile, isOwnContent } from './lib/matcher.js';
-import { parseResumeModel, modelToText, modelSections, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, missingFromResume, addEntry } from './lib/resume-model.js';
+import { parseResumeModel, modelToText, modelSections, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, missingFromResume, addEntry, dedupeModel } from './lib/resume-model.js';
 import { modelToDocx, letterToDocx } from './lib/docx.js';
 import { templateLetter, defaultLetterMeta, relevantEntries } from './lib/letter.js';
 import { aiAvailability, aiCoverLetter, aiShortAnswer } from './lib/ai.js';
@@ -9,7 +9,9 @@ import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from '.
 import { upsertApp, getApps, appKey, dueFollowUps, daysAgo } from './lib/tracker.js';
 
 const setup = () => {
-  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  // Disable global side panel so it only ever opens on the specific tab where the user opened it (never bleeds to Facebook/other tabs).
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch(() => {});
+  chrome.sidePanel.setOptions({ enabled: false }).catch(() => {});
   chrome.alarms.create('followups', { delayInMinutes: 1, periodInMinutes: 360 }); // check every 6 hours
   try {
     chrome.contextMenus?.removeAll(() => {
@@ -29,40 +31,50 @@ chrome.contextMenus?.onClicked.addListener((info, tab) => {
   }
 });
 
-/* ---------------- Side panel lifecycle tracking (per window) ---------------- */
-const panelPorts = new Map(); // windowId -> Set<Port>
-function broadcastPanelState(windowId, open) {
-  if (windowId == null) return;
-  chrome.tabs.query({ windowId }).then(tabs => {
-    for (const t of tabs) {
-      if (t.id != null) chrome.tabs.sendMessage(t.id, { type: 'panel-state', open }, { frameId: 0 }).catch(() => {});
-    }
-  }).catch(() => {});
+/* ---------------- Side panel lifecycle tracking (strictly per-tab + toggle on icon click) ---------------- */
+const openPanelTabs = new Map(); // tabId -> Set<Port>
+function sendPanelState(tabId, open) {
+  if (tabId == null) return;
+  chrome.tabs.sendMessage(tabId, { type: 'panel-state', open }, { frameId: 0 }).catch(() => {});
 }
+chrome.action.onClicked.addListener(tab => {
+  if (tab?.id == null) return;
+  const tabId = tab.id;
+  if (openPanelTabs.has(tabId)) {
+    // Clicking the extension icon while open cleanly closes the side panel on this tab.
+    chrome.sidePanel.setOptions({ tabId, enabled: false }).catch(() => {});
+    openPanelTabs.delete(tabId);
+    sendPanelState(tabId, false);
+  } else {
+    // Enable ONLY for this tab and open synchronously inside the user gesture.
+    chrome.sidePanel.setOptions({ tabId, path: 'sidepanel/sidepanel.html', enabled: true }).catch(() => {});
+    chrome.sidePanel.open({ tabId }).catch(() => {});
+  }
+});
 chrome.runtime.onConnect.addListener(port => {
   if (!port.name?.startsWith('sidepanel:')) return;
-  const windowId = Number(port.name.slice('sidepanel:'.length));
-  if (!Number.isFinite(windowId)) return;
-  let set = panelPorts.get(windowId);
+  const parts = port.name.split(':');
+  const tabId = Number(parts[2] ?? parts[1]);
+  if (!Number.isFinite(tabId)) return;
+  let set = openPanelTabs.get(tabId);
   const wasOpen = !!(set && set.size > 0);
-  if (!set) { set = new Set(); panelPorts.set(windowId, set); }
+  if (!set) { set = new Set(); openPanelTabs.set(tabId, set); }
   set.add(port);
-  if (!wasOpen) broadcastPanelState(windowId, true);
+  if (!wasOpen) sendPanelState(tabId, true);
   port.onDisconnect.addListener(() => {
-    const s = panelPorts.get(windowId);
+    const s = openPanelTabs.get(tabId);
     if (!s) return;
     s.delete(port);
     if (s.size === 0) {
-      panelPorts.delete(windowId);
-      broadcastPanelState(windowId, false);
+      openPanelTabs.delete(tabId);
+      // Disable side panel on this tab once closed so switching back won't unexpectedly reopen it.
+      chrome.sidePanel.setOptions({ tabId, enabled: false }).catch(() => {});
+      sendPanelState(tabId, false);
     }
   });
 });
-chrome.tabs.onAttached.addListener((tabId, info) => {
-  chrome.tabs.sendMessage(tabId, { type: 'panel-state', open: panelPorts.has(info.newWindowId) }, { frameId: 0 }).catch(() => {});
-});
-chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
-  chrome.tabs.sendMessage(tabId, { type: 'panel-state', open: panelPorts.has(windowId) }, { frameId: 0 }).catch(() => {});
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  sendPanelState(tabId, openPanelTabs.has(tabId));
 });
 
 let cache = null;
@@ -96,6 +108,7 @@ async function recordTabStep(tabId, label) {
   }
 }
 chrome.tabs.onRemoved.addListener(async id => {
+  openPanelTabs.delete(id);
   const { tabJobs = {}, tabSteps = {} } = await chrome.storage.session.get(['tabJobs', 'tabSteps']);
   if (tabJobs[id]) { delete tabJobs[id]; chrome.storage.session.set({ tabJobs }); }
   if (tabSteps[id]) { delete tabSteps[id]; chrome.storage.session.set({ tabSteps }); }
@@ -239,6 +252,7 @@ async function quickTailorForTab(tabId) {
   m = matchJob(jobA, { text: modelToText(model), sections: modelSections(model), profile: effProf });
   reorderSkills(model, m.skills.filter(s => s.status === 'matched' || s.status === 'implied').sort((a, b) => b.weight - a.weight).map(s => s.name));
   prioritizeBullets(model, jobA);
+  dedupeModel(model);
 
   const after = scoreOf(model);
   const nextTailored = { ...tailored, [targetJob.url]: model };
@@ -428,7 +442,15 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg?.type === 'autofill' && formTab != null) { autofillTab(formTab, { selectedIds: msg.selectedIds, overwrite: msg.overwrite, agreeTerms: msg.agreeTerms }).then(reply, e => reply({ error: e.message })); return true; }
   if (msg?.type === 'quick-tailor' && formTab != null) { quickTailorForTab(formTab).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'cover-letter-fill' && formTab != null) { coverLetterForTab(formTab, { userPrompt: msg.userPrompt || '' }).then(reply, e => reply({ ok: false, error: e.message })); return true; }
-  if (msg?.type === 'open-studio') { chrome.tabs.create({ url: chrome.runtime.getURL('studio/studio.html') }).then(() => reply({ ok: true }), e => reply({ ok: false, error: e.message })); return true; }
+  if (msg?.type === 'open-studio') {
+    const hash = msg.hash || '';
+    const openNewTab = () => chrome.tabs.create({ url: chrome.runtime.getURL('studio/studio.html' + hash) }).then(() => reply({ ok: true, overlay: false }), e => reply({ ok: false, error: e.message }));
+    if (msg.newTab || formTab == null) { openNewTab(); return true; }
+    chrome.tabs.sendMessage(formTab, { type: 'open-studio-overlay', hash }, { frameId: 0 })
+      .then(r => { if (r?.ok) reply({ ok: true, overlay: true }); else openNewTab(); })
+      .catch(() => openNewTab());
+    return true;
+  }
   if (msg?.type === 'page-action' && formTab != null) {
     chrome.scripting.executeScript({ target: { tabId: formTab, frameIds: [msg.frameId ?? 0] }, func: clickAction, args: [msg.key] })
       .then(async r => {
@@ -445,18 +467,20 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 
 
   if (msg?.type === 'get-panel-state') {
-    reply({ open: sender.tab?.windowId != null && panelPorts.has(sender.tab.windowId) });
+    reply({ open: tabId != null && openPanelTabs.has(tabId) });
     return;
   }
 
   if (msg?.type === 'open-panel-with' && tabId != null) {
     chrome.storage.session.set({ pendingAction: msg.action });
+    chrome.sidePanel.setOptions({ tabId, path: 'sidepanel/sidepanel.html', enabled: true }).catch(() => {});
     chrome.sidePanel.open({ tabId }).then(() => reply({ ok: true }), e => reply({ ok: false, error: e.message }));
     return true;
   }
 
   if (msg?.type === 'open-panel' && tabId != null) {
     // Must be called synchronously inside the user-gesture-triggered message handler.
+    chrome.sidePanel.setOptions({ tabId, path: 'sidepanel/sidepanel.html', enabled: true }).catch(() => {});
     chrome.sidePanel.open({ tabId }).then(() => reply({ ok: true }), e => reply({ ok: false, error: e.message }));
     return true;
   }

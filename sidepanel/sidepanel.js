@@ -22,10 +22,12 @@ const aiReqCache = new Map();
     if (asTab) return;
     const win = await chrome.windows.getCurrent().catch(() => null);
     if (win?.id == null) return;
+    const [tab] = await chrome.tabs.query({ active: true, windowId: win.id }).catch(() => []);
+    if (tab?.id == null) return;
     let panelPort = null;
     const connectPanel = () => {
       try {
-        panelPort = chrome.runtime.connect({ name: `sidepanel:${win.id}` });
+        panelPort = chrome.runtime.connect({ name: `sidepanel:${win.id}:${tab.id}` });
         panelPort.onDisconnect.addListener(() => {
           panelPort = null;
           // Reconnect if Chrome restarted the MV3 service worker while the panel remained open.
@@ -359,9 +361,16 @@ $('#aiInsightsBtn').addEventListener('click', () => runInsights($('#aiCustomProm
 $('#aiRerunBtn').addEventListener('click', () => runInsights($('#aiCustomPrompt').value.trim()));
 $('#aiCustomPrompt').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runInsights($('#aiCustomPrompt').value.trim()); } });
 
+async function openStudio(hash = '') {
+  const t = await activeTab();
+  chrome.runtime.sendMessage({ type: 'open-studio', tabId: t?.id, hash }).catch(() => {
+    chrome.tabs.create({ url: chrome.runtime.getURL('studio/studio.html' + hash) });
+  });
+}
+
 $('#tailorBtn').addEventListener('click', async () => {
   await save({ currentJob: job });
-  chrome.tabs.create({ url: chrome.runtime.getURL('studio/studio.html') });
+  openStudio('');
 });
 
 /* ---------------- Apply tab ---------------- */
@@ -544,7 +553,7 @@ $('#afQuickTailorBtn').addEventListener('click', async () => {
   }
 });
 $('#afPreviewResumeBtn').addEventListener('click', () => {
-  chrome.tabs.create({ url: chrome.runtime.getURL('studio/studio.html') });
+  openStudio('');
 });
 
 $('#afAll').addEventListener('change', e => {
@@ -723,7 +732,7 @@ $('#clAiBtn').addEventListener('click', async () => {
 $('#clStudio').addEventListener('click', async () => {
   if (!job) return toast('Open a job first');
   await saveLetter(); await save({ currentJob: job });
-  chrome.tabs.create({ url: chrome.runtime.getURL('studio/studio.html#letter') });
+  openStudio('#letter');
 });
 
 async function renderHistory() {
