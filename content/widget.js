@@ -903,7 +903,7 @@
           <button class="btn" id="popout" title="Open in full browser tab">↗ Full tab</button>
           <button class="x" id="close" title="Close (Esc)">${ICON.x}</button>
         </div>
-        <iframe id="frame" src="${esc(url)}" allow="clipboard-read; clipboard-write"></iframe>
+        <iframe id="frame" src="${esc(url)}" allow="clipboard-read; clipboard-write; language-model; summarizer; proofreader"></iframe>
       </div>
     </div>`;
     const iframe = sr.getElementById('frame');
@@ -1003,7 +1003,7 @@
         <button class="btn" id="dockNative" title="Open in Chrome Side Panel instead">↗ Side panel</button>
         <button class="x" id="close" title="Close (Esc)">${ICON.x}</button>
       </div>
-      <iframe id="panelFrame" src="${esc(url)}" allow="clipboard-read; clipboard-write"></iframe>
+      <iframe id="panelFrame" src="${esc(url)}" allow="clipboard-read; clipboard-write; language-model; summarizer; proofreader"></iframe>
     </div>`;
     const iframe = sr.getElementById('panelFrame');
     sr.getElementById('close').addEventListener('click', () => closePanelDrawer());

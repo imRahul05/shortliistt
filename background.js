@@ -3,7 +3,7 @@ import { analyzeJob, matchJob, scoreJobCard, pickBestResume, allResumes, effecti
 import { parseResumeModel, modelToText, modelSections, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, missingFromResume, addEntry, dedupeModel } from './lib/resume-model.js';
 import { modelToDocx, letterToDocx } from './lib/docx.js';
 import { templateLetter, defaultLetterMeta, relevantEntries } from './lib/letter.js';
-import { aiAvailability, aiCoverLetter, aiShortAnswer } from './lib/ai.js';
+import { aiAvailability, aiCoverLetter, aiShortAnswer, ask, downloadModel } from './lib/ai.js';
 import { sanitizeCompany } from './lib/ai-guide.js';
 import { scanForm, autofillPage, clickAction, scrollToField, fillCoverLetter, generatePassword } from './lib/autofill.js';
 import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from './lib/screening.js';
@@ -600,6 +600,21 @@ async function inlineDraftAnswerForTab(tabId, { question = '', currentText = '',
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const tabId = sender.tab?.id;
   const formTab = msg?.tabId ?? tabId;
+  if (msg?.type === 'ai-proxy') {
+    (async () => {
+      if (msg.op === 'availability') return reply({ ok: true, state: await aiAvailability() });
+      if (msg.op === 'ask') {
+        const text = await ask(msg.system || '', msg.prompt || '', { schema: msg.schema, fill: msg.fill });
+        return reply({ ok: true, text });
+      }
+      if (msg.op === 'download') {
+        await downloadModel();
+        return reply({ ok: true });
+      }
+      reply({ ok: false, error: 'Unknown AI op' });
+    })().catch(e => reply({ ok: false, error: e?.message || String(e) }));
+    return true;
+  }
   if (msg?.type === 'form-scan' && formTab != null) { scanTab(formTab).then(reply, e => reply({ kind: 'none', error: e.message })); return true; }
   if (msg?.type === 'force-scan-form' && formTab != null) {
     chrome.tabs.sendMessage(formTab, { type: 'force-scan-form' }, { frameId: 0 }).then(() => reply({ ok: true }), () => reply({ ok: false }));
