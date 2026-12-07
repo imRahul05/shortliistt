@@ -86,6 +86,52 @@
   let cardSeq = 0;
   let resumeRev = 0;
 
+  const scoredCards = new Map();
+  const queuedUrls = new Set();
+  const DROP_PARAMS = new Set([
+    'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
+    'refid', 'trackingid', 'trk', 'ebp', 'ref', 'src', 'gh_src',
+  ]);
+  function normUrl(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    try {
+      const u = new URL(raw.trim());
+      if (!/^https?:$/i.test(u.protocol)) return '';
+      const keep = new URLSearchParams();
+      for (const [k, v] of u.searchParams.entries()) {
+        if (!DROP_PARAMS.has(k.toLowerCase())) keep.append(k, v);
+      }
+      const qs = keep.toString();
+      const path = u.pathname.replace(/\/+$/, '') || '/';
+      return `${u.origin}${path}${qs ? '?' + qs : ''}`;
+    } catch {
+      return raw.trim();
+    }
+  }
+  function syncQueuedUrls(list) {
+    queuedUrls.clear();
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (!item || item.status === 'skipped') continue;
+      if (item.id) queuedUrls.add(item.id);
+      if (item.url) {
+        queuedUrls.add(item.url);
+        const n = normUrl(item.url);
+        if (n) queuedUrls.add(n);
+      }
+    }
+  }
+  function isUrlQueued(url) {
+    if (!url) return false;
+    return queuedUrls.has(url) || queuedUrls.has(normUrl(url));
+  }
+  function markUrlQueued(url) {
+    if (!url) return;
+    queuedUrls.add(url);
+    const n = normUrl(url);
+    if (n) queuedUrls.add(n);
+  }
+
   const STYLE_ID = 'shortlist-list-badges-style';
   function ensureStyle() {
     if (document.getElementById(STYLE_ID)) return;
@@ -163,9 +209,11 @@
       .tag.no{background:var(--badbg);color:var(--bad)}
       .basis{font-size:11.5px;color:var(--mut);margin-top:10px}
       .btns{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:10px}
-      .btn{all:unset;box-sizing:border-box;cursor:pointer;height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center;gap:5px;font-size:12px;font-weight:600;background:var(--fg);color:var(--bg);transition:opacity .15s}
+      .btn{all:unset;box-sizing:border-box;cursor:pointer;height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center;gap:5px;font-size:12px;font-weight:600;background:var(--fg);color:var(--bg);transition:opacity .15s,background .15s,color .15s}
       .btn:hover{opacity:.88}
       .btn.ghost{background:var(--soft);color:var(--fg);box-shadow:inset 0 0 0 1px var(--line)}
+      .btn.full{grid-column:1 / -1}
+      .btn.queued{background:var(--goodbg);color:var(--good);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--good) 28%,transparent)}
     </style><div id="p"></div>`;
     document.addEventListener('click', e => {
       if (popHost?.isConnected && e.target !== popHost && !e.target.closest?.('.sl-list-badge')) closePop();
@@ -178,6 +226,8 @@
     if (popHost.isConnected && popAnchor === badgeEl) { closePop(); return; }
     popAnchor = badgeEl;
     const [fg, bg] = res.score >= 75 ? ['var(--good)', 'var(--goodbg)'] : res.score >= 55 ? ['var(--warn)', 'var(--warnbg)'] : ['var(--bad)', 'var(--badbg)'];
+    const cardUrl = info.url || location.href;
+    const isQueued = isUrlQueued(cardUrl);
     const p = popRoot.getElementById('p');
     p.innerHTML = `<div class="card">
       <div class="head">
@@ -196,18 +246,36 @@
         <div class="basis">${res.basis === 'full' ? 'Scored from full job description.' : 'Quick preview from listing — open job for full JD match & tailoring.'}</div>
         <div class="btns">
           <button class="btn" data-p="open-job">Open job →</button>
-          <button class="btn ghost" data-p="open-panel">Open Shortlist</button>
+          <button class="btn ghost${isQueued ? ' queued' : ''}" data-p="queue">${isQueued ? '✓ Queued' : '+ Queue'}</button>
+          <button class="btn ghost full" data-p="open-panel">Open Shortlist</button>
         </div>
       </div>
     </div>`;
     p.onclick = e => {
-      const act = e.target.closest('[data-p]')?.dataset.p;
+      const btn = e.target.closest('[data-p]');
+      const act = btn?.dataset.p;
       if (!act) return;
       if (act === 'x') closePop();
       if (act === 'open-job') {
         closePop();
         if (info.url) window.open(info.url, '_blank', 'noopener');
         else titleEl?.click?.();
+      }
+      if (act === 'queue') {
+        if (isUrlQueued(cardUrl)) return;
+        markUrlQueued(cardUrl);
+        btn.textContent = '✓ Queued';
+        btn.classList.add('queued');
+        send({
+          type: 'queue-add',
+          items: [{
+            url: cardUrl,
+            title: info.title,
+            company: info.company,
+            score: res.score,
+            bestResume: res.bestResume || '',
+          }],
+        });
       }
       if (act === 'open-panel') {
         closePop();
@@ -225,6 +293,7 @@
 
   function clearBadges() {
     closePop();
+    scoredCards.clear();
     document.querySelectorAll('.sl-list-badge').forEach(el => el.remove());
     document.querySelectorAll('[data-sl-card-sig]').forEach(el => el.removeAttribute('data-sl-card-sig'));
   }
@@ -375,13 +444,22 @@
     for (const [id, scoreRes] of Object.entries(r.results)) {
       const target = byId.get(id);
       if (!target || !target.el.isConnected) continue;
+      const key = target.info.url || id;
+      scoredCards.set(key, {
+        url: target.info.url || '',
+        title: target.info.title || '',
+        company: target.info.company || '',
+        score: scoreRes.score,
+        bestResume: scoreRes.bestResume || '',
+      });
       renderBadge(target.el, target.titleEl, scoreRes, target.info);
     }
   }
 
   const schedule = (ms = 450) => { clearTimeout(timer); timer = setTimeout(scanCards, ms); };
 
-  chrome.storage.local.get('settings', ({ settings }) => {
+  chrome.storage.local.get(['settings', 'applyQueue'], ({ settings, applyQueue }) => {
+    syncQueuedUrls(applyQueue);
     enabled = settings?.listBadges !== false;
     if (enabled) schedule(700);
   });
@@ -398,6 +476,7 @@
 
   chrome.storage.onChanged.addListener((ch, area) => {
     if (area !== 'local' || !alive) return;
+    if (ch.applyQueue) syncQueuedUrls(ch.applyQueue.newValue);
     if (ch.settings) {
       const next = ch.settings.newValue?.listBadges !== false;
       if (next !== enabled) {
@@ -409,6 +488,16 @@
     if (ch.resume || ch.resumes || ch.profile || ch.profileData || ch.history) {
       resumeRev++;
       if (enabled) schedule(400);
+    }
+  });
+
+  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (msg?.type === 'get-scored-cards') {
+      const minScore = msg.minScore != null && Number.isFinite(Number(msg.minScore)) ? Number(msg.minScore) : 75;
+      const cards = [...scoredCards.values()]
+        .filter(c => typeof c.url === 'string' && /^https?:\/\//i.test(c.url) && typeof c.score === 'number' && c.score >= minScore)
+        .sort((a, b) => b.score - a.score);
+      reply({ ok: true, cards });
     }
   });
 })();

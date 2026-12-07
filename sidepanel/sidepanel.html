@@ -95,6 +95,7 @@
           <span class="muted small">Application</span>
           <select id="trackStatus"><option value="">Not tracked</option><option value="saved">Saved</option><option value="applied">Applied</option><option value="interview">Interviewing</option><option value="offer">Offer</option><option value="rejected">Rejected</option><option value="ghosted">No response</option></select>
           <button class="btn small" id="trackApplied">✓ Mark as applied</button>
+          <button class="btn small ghost" id="trackQueueBtn" title="Add this job to your Apply Queue">+ Queue</button>
           <span class="muted small" id="trackWhen"></span>
         </div>
         <div class="row ai-row" id="aiRow"><button id="aiInsightsBtn" class="btn ai block" data-icon-l="spark">Generate AI insights</button></div>
@@ -146,6 +147,30 @@
 
   <!-- ============ APPLY ============ -->
   <section id="tab-apply" hidden>
+    <div class="card" id="queueCard">
+      <h3>Apply Queue <span class="count" id="queueCount"></span><button class="btn ghost small" id="queueBulkBtn" style="margin-left:auto" title="Add all 75%+ matching jobs from the current search page">+ Queue 75%+</button></h3>
+      <div class="queue-runner" id="queueRunnerBox" hidden>
+        <div class="qr-top">
+          <span class="qr-label" id="qRunLabel">Autopilot</span>
+          <span class="muted small" id="qRunPct"></span>
+        </div>
+        <div class="qr-bar"><i id="qRunBarFill"></i></div>
+        <div class="qr-job" id="qRunJob"></div>
+        <div class="qr-hint muted small">Shortlist tailors &amp; autofills — you click final Submit</div>
+        <div class="row qr-btns">
+          <button class="btn small primary" id="qNextDone">✓ Applied &amp; Next →</button>
+          <button class="btn small ghost" id="qNextSkip">Skip →</button>
+          <button class="btn small ghost" id="qStopBtn">Stop</button>
+        </div>
+      </div>
+      <div class="row queue-actions" id="queueActions">
+        <button class="btn small primary" id="qStartBtn">▶ Start Queue</button>
+        <button class="btn small" id="qAddCurBtn">+ This job</button>
+        <button class="btn small ghost" id="qClearDoneBtn" hidden>Clear done</button>
+      </div>
+      <div id="queueList" class="queue-list"></div>
+    </div>
+
     <div class="card" id="formCard">
       <h3>This page <span class="count" id="formHost"></span> <button class="btn ghost small" id="rescanFormBtn" data-icon-l="refresh" style="margin-left:auto" title="Force-scan form fields on this page">Scan page</button></h3>
       <div class="jr-head" id="jrHead" hidden>
@@ -329,6 +354,25 @@
         <select id="widgetStyle"><option value="dock">Magnetic right-edge dock</option><option value="card">Floating corner card</option></select></label>
       <label class="toggle"><span>Inline match badges on job search lists</span><input type="checkbox" id="setListBadges"></label>
       <label class="toggle"><span>Inline ✨ Draft button in form textareas</span><input type="checkbox" id="inlineDraft"></label>
+      <div class="sched-box">
+        <label class="toggle"><span>Weekly / daily apply reminder</span><input type="checkbox" id="schedEnabled"></label>
+        <div id="schedControls" class="sched-controls" hidden>
+          <div class="day-chips" id="schedDays" role="group" aria-label="Reminder days">
+            <button type="button" class="day-chip" data-day="0">Sun</button>
+            <button type="button" class="day-chip" data-day="1">Mon</button>
+            <button type="button" class="day-chip" data-day="2">Tue</button>
+            <button type="button" class="day-chip" data-day="3">Wed</button>
+            <button type="button" class="day-chip" data-day="4">Thu</button>
+            <button type="button" class="day-chip" data-day="5">Fri</button>
+            <button type="button" class="day-chip" data-day="6">Sat</button>
+          </div>
+          <div class="sched-time-row">
+            <input type="time" id="schedTime" value="09:00" aria-label="Reminder time">
+            <button type="button" class="btn small ghost" id="schedTestBtn">Test notification</button>
+          </div>
+          <div class="muted small" id="schedSummary"></div>
+        </div>
+      </div>
       <label class="toggle"><span>Card position</span>
         <select id="setPos"><option value="br">Bottom right</option><option value="bl">Bottom left</option><option value="tr">Top right</option><option value="tl">Top left</option></select></label>
       <label class="toggle"><span>Appearance</span>

@@ -8,12 +8,14 @@ import { sanitizeCompany } from './lib/ai-guide.js';
 import { scanForm, autofillPage, clickAction, scrollToField, fillCoverLetter, generatePassword } from './lib/autofill.js';
 import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from './lib/screening.js';
 import { upsertApp, getApps, appKey, dueFollowUps, daysAgo } from './lib/tracker.js';
+import { enqueueJobs, updateQueueItem, removeQueueItem, nextQueuedItem, queueStats, isScheduleDue, localDayKey, DEFAULT_SCHEDULE } from './lib/queue.js';
 
 const setup = () => {
   // Disable global side panel so it only ever opens on the specific tab where the user opened it (never bleeds to Facebook/other tabs).
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch(() => {});
   chrome.sidePanel.setOptions({ enabled: false }).catch(() => {});
   chrome.alarms.create('followups', { delayInMinutes: 1, periodInMinutes: 360 }); // check every 6 hours
+  chrome.alarms.create('schedule-check', { delayInMinutes: 1, periodInMinutes: 15 });
   try {
     chrome.contextMenus?.removeAll(() => {
       chrome.contextMenus?.create({
@@ -159,8 +161,70 @@ async function checkFollowUps() {
   for (const a of due) apps[a.key] = { ...apps[a.key], notifiedAt: now };
   await chrome.storage.local.set({ applications: apps });
 }
-chrome.alarms.onAlarm.addListener(a => { if (a.name === 'followups') checkFollowUps(); });
-chrome.notifications.onClicked.addListener(id => { if (id === 'followups') chrome.tabs.create({ url: chrome.runtime.getURL('sidepanel/sidepanel.html#tracker') }); });
+async function checkSchedule(force = false) {
+  const { settings = {}, applyQueue = [] } = await chrome.storage.local.get(['settings', 'applyQueue']);
+  const apps = await getApps();
+  const sched = { ...DEFAULT_SCHEDULE, ...(settings?.schedule || {}) };
+  const now = new Date();
+  if (!force && !isScheduleDue(sched, now)) return { fired: false };
+  const qs = queueStats(applyQueue);
+  const due = dueFollowUps(apps, Date.now());
+  let message;
+  if (qs.remaining > 0 && due.length > 0) {
+    message = `${qs.remaining} queued job${qs.remaining === 1 ? '' : 's'} & ${due.length} follow-up${due.length === 1 ? '' : 's'} ready. Click to open your Apply Queue.`;
+  } else if (qs.remaining > 0) {
+    message = `${qs.remaining} queued job${qs.remaining === 1 ? '' : 's'} ready to apply. Click to launch Guided Autopilot.`;
+  } else if (due.length > 0) {
+    message = `${due.length} application${due.length === 1 ? '' : 's'} ready for follow-up. Click to review.`;
+  } else {
+    message = 'Time for your Shortlist job-search routine — open LinkedIn, Indeed, or Naukri to queue top matches.';
+  }
+  chrome.notifications.create('shortlist-schedule', {
+    type: 'basic',
+    iconUrl: 'icons/icon128.png',
+    title: 'Shortlist · Apply Routine',
+    message,
+    priority: 0,
+  });
+  if (!force) {
+    const nextSettings = {
+      ...(settings || {}),
+      schedule: { ...sched, lastNotifiedDay: localDayKey(now) },
+    };
+    await chrome.storage.local.set({ settings: nextSettings });
+  }
+  return { fired: true, message };
+}
+
+chrome.alarms.onAlarm.addListener(a => {
+  if (a.name === 'followups') checkFollowUps();
+  if (a.name === 'schedule-check') checkSchedule(false);
+});
+chrome.notifications.onClicked.addListener(id => {
+  if (id === 'followups') chrome.tabs.create({ url: chrome.runtime.getURL('sidepanel/sidepanel.html#tracker') });
+  if (id === 'shortlist-schedule') chrome.tabs.create({ url: chrome.runtime.getURL('sidepanel/sidepanel.html#apply') });
+});
+
+/* ---------------- Apply Queue & Guided Autopilot runner helpers ---------------- */
+const DEFAULT_RUNNER = { active: false, currentId: null, tabId: null };
+async function getQueueState() {
+  const { applyQueue = [] } = await chrome.storage.local.get('applyQueue');
+  const { queueRunner } = await chrome.storage.session.get('queueRunner');
+  return {
+    queue: Array.isArray(applyQueue) ? applyQueue : [],
+    runner: queueRunner ? { ...DEFAULT_RUNNER, ...queueRunner } : { ...DEFAULT_RUNNER },
+  };
+}
+async function navigateQueueTab(preferredTabId, url) {
+  if (preferredTabId != null) {
+    try {
+      const updated = await chrome.tabs.update(preferredTabId, { url, active: true });
+      if (updated?.id != null) return updated.id;
+    } catch {}
+  }
+  const created = await chrome.tabs.create({ url });
+  return created?.id ?? null;
+}
 
 function summarize(job, m) {
   const must = m.skills.filter(s => s.importance === 'must' && !s.generic);
@@ -634,6 +698,123 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       if (prev && prev.status !== 'saved') return reply({ ok: false, already: prev.status });
       reply({ ok: true, app: await upsertApp(job, { status: 'applied', auto: true }) });
     })();
+    return true;
+  }
+
+  // Apply Queue & Guided Autopilot runner.
+  if (msg?.type === 'queue-get') {
+    getQueueState()
+      .then(({ queue, runner }) => reply({ ok: true, queue, runner, stats: queueStats(queue) }))
+      .catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (msg?.type === 'queue-add') {
+    (async () => {
+      const { queue } = await getQueueState();
+      const { queue: nextQueue, added } = enqueueJobs(queue, msg.items || []);
+      await chrome.storage.local.set({ applyQueue: nextQueue });
+      reply({ ok: true, added, queue: nextQueue, stats: queueStats(nextQueue) });
+    })().catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (msg?.type === 'queue-update') {
+    (async () => {
+      const { queue } = await getQueueState();
+      let nextQueue = queue;
+      if (msg.action === 'done') {
+        const prevMap = new Map(queue.map(x => [x.id, x]));
+        nextQueue = updateQueueItem(queue, msg.id, { status: 'done' });
+        const item = nextQueue.find(x => x.id === msg.id)
+          || nextQueue.find(x => x.status === 'done' && prevMap.get(x.id)?.status !== 'done')
+          || queue.find(x => x.id === msg.id || x.url === msg.id);
+        if (item?.url) {
+          await upsertApp({ url: item.url, title: item.title, company: item.company }, { status: 'applied' }).catch(() => {});
+        }
+      } else if (msg.action === 'skipped' || msg.action === 'queued') {
+        nextQueue = updateQueueItem(queue, msg.id, { status: msg.action });
+      } else if (msg.action === 'remove') {
+        nextQueue = removeQueueItem(queue, msg.id);
+      } else if (msg.action === 'clear-done') {
+        nextQueue = queue.filter(x => x.status !== 'done' && x.status !== 'skipped');
+      } else if (msg.action === 'clear-all') {
+        nextQueue = [];
+        await chrome.storage.session.set({ queueRunner: { ...DEFAULT_RUNNER } });
+      }
+      await chrome.storage.local.set({ applyQueue: nextQueue });
+      reply({ ok: true, queue: nextQueue, stats: queueStats(nextQueue) });
+    })().catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (msg?.type === 'queue-bulk-from-tab') {
+    (async () => {
+      if (formTab == null) return reply({ ok: false, error: 'No active tab.' });
+      const resp = await chrome.tabs.sendMessage(formTab, { type: 'get-scored-cards', minScore: msg.minScore ?? 75 }, { frameId: 0 }).catch(() => null);
+      const cards = Array.isArray(resp?.cards) ? resp.cards : (Array.isArray(resp) ? resp : []);
+      const { queue } = await getQueueState();
+      const { queue: nextQueue, added } = enqueueJobs(queue, cards);
+      await chrome.storage.local.set({ applyQueue: nextQueue });
+      reply({ ok: true, added, found: cards.length, queue: nextQueue, stats: queueStats(nextQueue) });
+    })().catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (msg?.type === 'queue-start') {
+    (async () => {
+      const { queue } = await getQueueState();
+      const item = queue.find(x => x.status === 'in_progress') || queue.find(x => x.status === 'queued');
+      if (!item) return reply({ ok: false, error: 'No queued jobs to run.' });
+      const nextQueue = updateQueueItem(queue, item.id, { status: 'in_progress' });
+      await chrome.storage.local.set({ applyQueue: nextQueue });
+      const targetTabId = await navigateQueueTab(formTab, item.url);
+      const runner = { active: true, currentId: item.id, tabId: targetTabId };
+      await chrome.storage.session.set({ queueRunner: runner });
+      const updatedItem = nextQueue.find(x => x.id === item.id) || { ...item, status: 'in_progress' };
+      reply({ ok: true, item: updatedItem, runner, queue: nextQueue, stats: queueStats(nextQueue) });
+    })().catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (msg?.type === 'queue-next') {
+    (async () => {
+      const { queue, runner } = await getQueueState();
+      let nextQueue = queue;
+      const currentId = runner.currentId || msg.id;
+      if (currentId) {
+        const curItem = nextQueue.find(x => x.id === currentId);
+        nextQueue = updateQueueItem(nextQueue, currentId, { status: msg.skip ? 'skipped' : 'done' });
+        if (!msg.skip && curItem?.url) {
+          await upsertApp({ url: curItem.url, title: curItem.title, company: curItem.company }, { status: 'applied' }).catch(() => {});
+        }
+      }
+      const next = nextQueuedItem(nextQueue, currentId);
+      if (next) {
+        nextQueue = updateQueueItem(nextQueue, next.id, { status: 'in_progress' });
+        await chrome.storage.local.set({ applyQueue: nextQueue });
+        const targetTabId = await navigateQueueTab(runner.tabId ?? formTab, next.url);
+        const nextRunner = { active: true, currentId: next.id, tabId: targetTabId };
+        await chrome.storage.session.set({ queueRunner: nextRunner });
+        const nextItem = nextQueue.find(x => x.id === next.id) || { ...next, status: 'in_progress' };
+        reply({ ok: true, finished: false, item: nextItem, runner: nextRunner, queue: nextQueue, stats: queueStats(nextQueue) });
+      } else {
+        await chrome.storage.local.set({ applyQueue: nextQueue });
+        await chrome.storage.session.set({ queueRunner: { ...DEFAULT_RUNNER } });
+        reply({ ok: true, finished: true, queue: nextQueue, stats: queueStats(nextQueue) });
+      }
+    })().catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (msg?.type === 'queue-stop') {
+    (async () => {
+      const { queue } = await getQueueState();
+      const nextQueue = queue.map(x => x.status === 'in_progress' ? { ...x, status: 'queued' } : x);
+      await chrome.storage.local.set({ applyQueue: nextQueue });
+      await chrome.storage.session.set({ queueRunner: { ...DEFAULT_RUNNER } });
+      reply({ ok: true, queue: nextQueue, stats: queueStats(nextQueue) });
+    })().catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (msg?.type === 'schedule-test') {
+    checkSchedule(true)
+      .then(res => reply({ ok: true, ...res }))
+      .catch(e => reply({ ok: false, error: e.message }));
     return true;
   }
 

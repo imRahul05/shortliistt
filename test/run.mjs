@@ -5,6 +5,7 @@ import { parseResumeModel, modelToText, modelSections, renderResumeHTML, addSkil
 import { cleanResumeText, stripIconGlyphs } from '../lib/resume-parser.js';
 import { sanitizeCompany, fillValues } from '../lib/ai-guide.js';
 import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from '../lib/screening.js';
+import { normQueueUrl, enqueueJobs, updateQueueItem, removeQueueItem, nextQueuedItem, queueStats, isScheduleDue, formatScheduleLabel, localDayKey } from '../lib/queue.js';
 import { md } from '../lib/ui.js';
 const text = cleanResumeText(RESUME);
 const model = parseResumeModel(text);
@@ -134,5 +135,36 @@ assert.ok(!/[§ï¹#]/.test(dupModel.contact));
 assert.equal(dupModel.sections[0].body, 'Experienced backend engineer building scalable APIs. Focused on cloud reliability.');
 assert.equal(dupModel.sections[1].body, 'Languages: Java, Python, Go\nCloud: AWS, Docker');
 assert.equal(dupModel.sections[2].body, 'Acme Corp — Senior Engineer\n- Built scalable microservices in Java.\n- Reduced p99 latency by 40%.');
+
+// Apply Queue & Scheduled Routine assertions (PR #24)
+assert.equal(
+  normQueueUrl('https://www.linkedin.com/jobs/view/12345/?utm_source=feed&trk=abc&currentJobId=12345'),
+  'https://www.linkedin.com/jobs/view/12345?currentJobId=12345',
+);
+let qRes = enqueueJobs([], [
+  { url: 'https://www.linkedin.com/jobs/view/111/?utm_source=x', title: 'Backend Engineer', company: 'Acme', score: 88 },
+  { url: 'https://www.linkedin.com/jobs/view/111/?trk=dup', title: 'Backend Engineer', company: 'Acme', score: 90 },
+  { url: 'https://www.indeed.com/viewjob?jk=abc&utm_medium=y', title: 'Fullstack Engineer', company: 'Fabric', score: 82 },
+]);
+assert.equal(qRes.added, 2);
+assert.equal(qRes.queue.length, 2);
+assert.equal(qRes.queue[0].score, 90);
+let q = updateQueueItem(qRes.queue, qRes.queue[0].id, { status: 'done' });
+assert.equal(queueStats(q).done, 1);
+assert.equal(queueStats(q).remaining, 1);
+assert.equal(nextQueuedItem(q, q[0].id)?.title, 'Fullstack Engineer');
+q = removeQueueItem(q, q[1].id);
+assert.equal(q.length, 1);
+
+const monMorning = new Date(2026, 11, 7, 9, 15); // Mon Dec 7 2026 09:15 local
+const monEarly = new Date(2026, 11, 7, 8, 45);
+const tueMorning = new Date(2026, 11, 8, 9, 15);
+const sched = { enabled: true, days: [1], hour: 9, minute: 0, lastNotifiedDay: '' };
+assert.equal(isScheduleDue(sched, monMorning), true);
+assert.equal(isScheduleDue(sched, monEarly), false);
+assert.equal(isScheduleDue(sched, tueMorning), false);
+assert.equal(isScheduleDue({ ...sched, lastNotifiedDay: localDayKey(monMorning) }, monMorning), false);
+assert.equal(formatScheduleLabel(sched), 'Mon at 9:00 AM');
+assert.equal(formatScheduleLabel({ enabled: true, days: [1, 2, 3, 4, 5], hour: 18, minute: 30 }), 'Weekdays at 6:30 PM');
 
 console.log('ALL ASSERTIONS PASSED');

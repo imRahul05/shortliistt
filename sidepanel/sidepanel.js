@@ -9,6 +9,7 @@ import { parseResumeModel, modelToText, modelSections } from '../lib/resume-mode
 import { aiAvailability, AI_LABEL, aiInsights, aiAnswer, aiCoverLetter, downloadModel, aiParseResume, aiJobRequirements, summarizeJob } from '../lib/ai.js';
 import { $, $$, toast, md, download, busy, scoreClass, scoreColor, ICON, MARK, fmtMonths, fmtMonth } from '../lib/ui.js';
 import { escapeHtml as esc, debounce } from '../lib/text.js';
+import { queueStats, formatScheduleLabel, DEFAULT_SCHEDULE, normQueueUrl } from '../lib/queue.js';
 
 let S = await getState();
 let job = null, jobA = null, match = null, aiState = 'unsupported', currentTabId = null;
@@ -76,7 +77,7 @@ $$('.card.collapsible').forEach(card => {
 function showTab(name) {
   $$('.seg button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   $$('main > section').forEach(s => (s.hidden = s.id !== `tab-${name}`));
-  if (name === 'apply') { autoLetter(); refreshForm(); }
+  if (name === 'apply') { autoLetter(); refreshForm(); refreshQueue(); }
   if (name === 'tracker') renderTracker();
 }
 $$('.seg button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
@@ -272,6 +273,7 @@ function renderMatch() {
   $('#kwCount').textContent = m.keywords.length ? `${found}/${m.keywords.length}` : '';
   $('#keywords').innerHTML = m.keywords.length ? m.keywords.map(k => `<span class="chip ${k.found ? 'kw-found' : 'kw-missing'}" title="${k.n}× in the job">${esc(k.word)}</span>`).join('') : '<span class="muted small">No repeated keywords.</span>';
   $('#sugs').innerHTML = m.suggestions.map(s => `<li class="${s.level}">${esc(s.text)}</li>`).join('') || '<li class="tip">Nothing major to fix.</li>';
+  updateMatchQueueBtn();
 }
 const fact = (k, v) => `<div class="fact"><span class="k">${k}</span><span class="v">${v}</span></div>`;
 
@@ -432,6 +434,209 @@ $('#tailorBtn').addEventListener('click', async () => {
 });
 
 /* ---------------- Apply tab ---------------- */
+/* ---------------- Apply Queue & Guided Autopilot ---------------- */
+let queueRunner = null;
+const QUEUE_STATUS_LABEL = { queued: 'Queued', in_progress: 'Active', done: 'Applied', skipped: 'Skipped' };
+
+function updateMatchQueueBtn() {
+  const btn = $('#trackQueueBtn');
+  if (btn) {
+    const id = job?.url ? normQueueUrl(job.url) : '';
+    const item = id ? (S.applyQueue || []).find(x => x.id === id) : null;
+    const queued = !!item && item.status !== 'skipped';
+    btn.textContent = item?.status === 'done' ? '✓ Applied' : queued ? '✓ Queued' : '+ Queue';
+    btn.classList.toggle('is-queued', queued);
+    btn.disabled = !job?.url;
+  }
+  const addCur = $('#qAddCurBtn');
+  if (addCur) addCur.disabled = !job?.url;
+}
+
+async function refreshQueue() {
+  const r = await chrome.runtime.sendMessage({ type: 'queue-get' }).catch(() => null);
+  if (r && (Array.isArray(r.queue) || r.runner !== undefined)) {
+    if (Array.isArray(r.queue)) S.applyQueue = r.queue;
+    queueRunner = r.runner || null;
+  } else {
+    const [{ applyQueue = [] }, { queueRunner: sr = null }] = await Promise.all([
+      chrome.storage.local.get('applyQueue').catch(() => ({})),
+      chrome.storage.session.get('queueRunner').catch(() => ({})),
+    ]);
+    S.applyQueue = Array.isArray(applyQueue) ? applyQueue : [];
+    queueRunner = sr || null;
+  }
+  renderQueue();
+  updateMatchQueueBtn();
+}
+
+function renderQueue() {
+  const list = Array.isArray(S.applyQueue) ? S.applyQueue : [];
+  const st = queueStats(list);
+  const countEl = $('#queueCount');
+  if (countEl) countEl.textContent = st.total ? (st.remaining ? `${st.remaining} left` : `${st.done} done`) : '';
+
+  const isRunning = !!queueRunner?.active;
+  const runBox = $('#queueRunnerBox');
+  if (runBox) {
+    runBox.hidden = !isRunning;
+    if (isRunning) {
+      const curItem = list.find(x => x.id === queueRunner.currentId) || list.find(x => x.status === 'in_progress');
+      const total = Math.max(1, queueRunner.total || st.total || 1);
+      const finished = st.done + st.skipped;
+      const stepNum = Math.min(total, finished + 1);
+      const pctVal = Math.round((finished / total) * 100);
+      $('#qRunLabel').textContent = `Autopilot · ${stepNum} of ${total}`;
+      $('#qRunPct').textContent = `${pctVal}%`;
+      $('#qRunBarFill').style.width = `${pctVal}%`;
+      $('#qRunJob').textContent = curItem
+        ? [curItem.title, curItem.company].filter(Boolean).join(' · ')
+        : (queueRunner.currentTitle || 'Opening next job…');
+    }
+  }
+
+  const startBtn = $('#qStartBtn');
+  if (startBtn) {
+    startBtn.hidden = isRunning;
+    startBtn.disabled = st.remaining === 0;
+  }
+  const addCur = $('#qAddCurBtn');
+  if (addCur) addCur.disabled = !job?.url;
+  const clearBtn = $('#qClearDoneBtn');
+  if (clearBtn) clearBtn.hidden = (st.done + st.skipped) === 0;
+
+  const listEl = $('#queueList');
+  if (!listEl) return;
+  if (!list.length) {
+    listEl.innerHTML = '<div class="queue-empty muted small">Queue jobs from LinkedIn, Indeed, or Naukri search lists, then run them one-by-one with Guided Autopilot.</div>';
+    return;
+  }
+  listEl.innerHTML = list.map(item => {
+    const isAct = item.status === 'in_progress' || (isRunning && item.id === queueRunner?.currentId);
+    const scCls = item.score != null ? scoreClass(item.score) : '';
+    const status = item.status || 'queued';
+    return `<div class="queue-item ${esc(status)}${isAct ? ' active' : ''}" data-qid="${esc(item.id)}">
+      <span class="q-sc ${scCls}">${item.score != null ? item.score : '–'}</span>
+      <button type="button" class="q-main" data-qopen="${esc(item.url)}" title="Open job in active tab">
+        <span class="q-title">${esc(item.title || item.url)}</span>
+        ${item.company ? `<span class="q-sub">${esc(item.company)}</span>` : ''}
+      </button>
+      <span class="q-st ${esc(status)}">${QUEUE_STATUS_LABEL[status] || 'Queued'}</span>
+      <button type="button" class="q-del" data-qdel="${esc(item.id)}" title="Remove from queue">×</button>
+    </div>`;
+  }).join('');
+}
+
+async function addCurrentJobToQueue() {
+  if (!job?.url) return toast('Open a job posting first');
+  const r = await chrome.runtime.sendMessage({
+    type: 'queue-add',
+    items: [{ url: job.url, title: job.title, company: job.company, score: match?.score ?? null }],
+  }).catch(() => null);
+  if (r?.queue) S.applyQueue = r.queue;
+  else await refreshQueue();
+  renderQueue();
+  updateMatchQueueBtn();
+  toast(r?.added ? 'Added to Apply Queue' : 'Already in Apply Queue');
+}
+
+$('#trackQueueBtn')?.addEventListener('click', addCurrentJobToQueue);
+$('#qAddCurBtn')?.addEventListener('click', addCurrentJobToQueue);
+
+$('#queueBulkBtn')?.addEventListener('click', async () => {
+  const t = await activeTab();
+  if (!t || !/^https?:/.test(t.url || '')) return toast('Open a job search page first');
+  const btn = $('#queueBulkBtn');
+  busy(btn, true, 'Scanning…');
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'queue-bulk-from-tab', tabId: t.id, minScore: 75 });
+    if (r?.queue) S.applyQueue = r.queue;
+    else await refreshQueue();
+    renderQueue();
+    updateMatchQueueBtn();
+    if (r?.added > 0) toast(`Added ${r.added} matching job${r.added === 1 ? '' : 's'} to Apply Queue`);
+    else if (r?.error) toast(r.error, 3500);
+    else toast('No new 75%+ matching jobs found on this page');
+  } catch (e) {
+    toast(e.message || 'Could not scan this page', 3500);
+  } finally {
+    busy(btn, false);
+  }
+});
+
+$('#qStartBtn')?.addEventListener('click', async () => {
+  const t = await activeTab();
+  const btn = $('#qStartBtn');
+  busy(btn, true, 'Starting…');
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'queue-start', tabId: t?.id });
+    if (r?.queue) S.applyQueue = r.queue;
+    if (r?.runner !== undefined) queueRunner = r.runner;
+    await refreshQueue();
+    if (r?.ok === false && r?.error) toast(r.error, 3500);
+    else if (r?.done) toast('All queued jobs are already done');
+    else toast('Autopilot started — opening first job');
+  } catch (e) {
+    toast(e.message || 'Could not start queue', 3500);
+  } finally {
+    busy(btn, false);
+  }
+});
+
+$('#qClearDoneBtn')?.addEventListener('click', async () => {
+  const r = await chrome.runtime.sendMessage({ type: 'queue-update', action: 'clear-done' }).catch(() => null);
+  if (r?.queue) S.applyQueue = r.queue;
+  else await refreshQueue();
+  renderQueue();
+  updateMatchQueueBtn();
+  toast('Cleared finished jobs');
+});
+
+async function advanceQueue(outcome) {
+  const t = await activeTab();
+  const btn = outcome === 'done' ? $('#qNextDone') : $('#qNextSkip');
+  busy(btn, true, outcome === 'done' ? 'Advancing…' : 'Skipping…');
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'queue-next', skip: outcome === 'skipped', tabId: t?.id });
+    if (r?.queue) S.applyQueue = r.queue;
+    if (r?.runner !== undefined) queueRunner = r.runner;
+    await refreshQueue();
+    if (r?.finished) toast(outcome === 'done' ? 'Apply Queue complete! Great work.' : 'Reached the end of your Apply Queue');
+  } catch (e) {
+    toast(e.message || 'Could not advance queue', 3500);
+  } finally {
+    busy(btn, false);
+  }
+}
+$('#qNextDone')?.addEventListener('click', () => advanceQueue('done'));
+$('#qNextSkip')?.addEventListener('click', () => advanceQueue('skipped'));
+
+$('#qStopBtn')?.addEventListener('click', async () => {
+  const r = await chrome.runtime.sendMessage({ type: 'queue-stop' }).catch(() => null);
+  if (r?.queue) S.applyQueue = r.queue;
+  queueRunner = null;
+  await refreshQueue();
+  toast('Autopilot paused');
+});
+
+$('#queueList')?.addEventListener('click', async e => {
+  const del = e.target.closest('[data-qdel]');
+  if (del) {
+    const r = await chrome.runtime.sendMessage({ type: 'queue-update', action: 'remove', id: del.dataset.qdel }).catch(() => null);
+    if (r?.queue) S.applyQueue = r.queue;
+    else await refreshQueue();
+    renderQueue();
+    updateMatchQueueBtn();
+    return;
+  }
+  const open = e.target.closest('[data-qopen]');
+  if (!open) return;
+  const url = open.dataset.qopen;
+  if (!url) return;
+  const t = await activeTab();
+  if (t?.id != null) await chrome.tabs.update(t.id, { url }).catch(() => chrome.tabs.create({ url }));
+  else await chrome.tabs.create({ url });
+});
+
 /* ---------------- Apply: form detection, autofill (incl. account creation), page buttons ---------------- */
 let formScan = null, afAutoActive = false, lastAutoFillSig = '';
 const afSelected = new Map(); // fieldId -> boolean
@@ -1151,6 +1356,56 @@ $('#panelMode').addEventListener('change', e => { S.settings.panelMode = e.targe
 $('#widgetStyle').addEventListener('change', e => { S.settings.widgetStyle = e.target.value; save({ settings: S.settings }); });
 $('#setListBadges').addEventListener('change', e => { S.settings.listBadges = e.target.checked; save({ settings: S.settings }); });
 $('#inlineDraft').addEventListener('change', e => { S.settings.inlineDraft = e.target.checked; save({ settings: S.settings }); });
+function renderSchedule() {
+  const sc = S.settings.schedule = { ...DEFAULT_SCHEDULE, ...(S.settings.schedule || {}) };
+  const days = Array.isArray(sc.days) && sc.days.length ? sc.days : [1];
+  $('#schedEnabled').checked = !!sc.enabled;
+  $('#schedControls').hidden = !sc.enabled;
+  $$('#schedDays .day-chip').forEach(btn => {
+    const active = days.includes(Number(btn.dataset.day));
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  const hh = String(Number.isFinite(Number(sc.hour)) ? Number(sc.hour) : 9).padStart(2, '0');
+  const mm = String(Number.isFinite(Number(sc.minute)) ? Number(sc.minute) : 0).padStart(2, '0');
+  $('#schedTime').value = `${hh}:${mm}`;
+  $('#schedSummary').textContent = sc.enabled ? `Scheduled: ${formatScheduleLabel(sc)}` : 'Off';
+}
+$('#schedEnabled').addEventListener('change', e => {
+  const sc = S.settings.schedule = { ...DEFAULT_SCHEDULE, ...(S.settings.schedule || {}) };
+  sc.enabled = e.target.checked;
+  if (!Array.isArray(sc.days) || !sc.days.length) sc.days = [1];
+  save({ settings: S.settings });
+  renderSchedule();
+});
+$('#schedDays').addEventListener('click', e => {
+  const chip = e.target.closest('.day-chip[data-day]'); if (!chip) return;
+  const day = Number(chip.dataset.day);
+  const sc = S.settings.schedule = { ...DEFAULT_SCHEDULE, ...(S.settings.schedule || {}) };
+  const set = new Set(Array.isArray(sc.days) ? sc.days : [1]);
+  if (set.has(day)) {
+    if (set.size > 1) set.delete(day);
+  } else {
+    set.add(day);
+  }
+  sc.days = [...set].sort((a, b) => a - b);
+  save({ settings: S.settings });
+  renderSchedule();
+});
+$('#schedTime').addEventListener('change', e => {
+  const [hStr, mStr] = String(e.target.value || '09:00').split(':');
+  const hour = Math.max(0, Math.min(23, Number(hStr) || 0));
+  const minute = Math.max(0, Math.min(59, Number(mStr) || 0));
+  const sc = S.settings.schedule = { ...DEFAULT_SCHEDULE, ...(S.settings.schedule || {}) };
+  sc.hour = hour;
+  sc.minute = minute;
+  save({ settings: S.settings });
+  renderSchedule();
+});
+$('#schedTestBtn').addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ type: 'schedule-test' }).catch(() => {});
+  toast('Sent test notification');
+});
 $('#setPos').addEventListener('change', e => { S.settings.widgetPos = e.target.value; delete S.settings.widgetXY; save({ settings: S.settings }); });
 $('#setTheme').addEventListener('change', e => { S.settings.theme = e.target.value; save({ settings: S.settings }); });
 $('#setNameFmt').addEventListener('change', e => { S.settings.resumeNameFmt = e.target.value; save({ settings: S.settings }); refreshForm(); });
@@ -1176,9 +1431,14 @@ chrome.runtime.onMessage.addListener(msg => {
   }
 });
 chrome.storage.onChanged.addListener((ch, area) => {
-  if (area === 'session' && ch.pendingAction?.newValue) { maybePending(); return; }
+  if (area === 'session') {
+    if (ch.pendingAction?.newValue) maybePending();
+    if (ch.queueRunner) { queueRunner = ch.queueRunner.newValue || null; renderQueue(); }
+    return;
+  }
   if (area === 'local' && ch.applications) { renderTracker(); renderTrackRow(); }
   if (area !== 'local') return;
+  if (ch.applyQueue) { S.applyQueue = Array.isArray(ch.applyQueue.newValue) ? ch.applyQueue.newValue : []; renderQueue(); updateMatchQueueBtn(); }
   if (ch.profile && JSON.stringify(ch.profile.newValue) !== JSON.stringify(S.profile)) { S.profile = ch.profile.newValue || {}; fillProfileForm(); renderResume(); rescore(); }
   if (ch.profileData) { S.profileData = ch.profileData.newValue || {}; rescore(); }
   if (ch.tailored) { S.tailored = ch.tailored.newValue || {}; rescore(); }
@@ -1309,6 +1569,7 @@ renderResume();
 renderStructured();
 renderPhoto();
 renderTracker();
+if (location.hash === '#apply') showTab('apply');
 if (location.hash === '#tracker') showTab('tracker');
 if (location.hash === '#profile') showTab('profile');
 $('#setWidget').checked = S.settings.widget !== false;
@@ -1316,11 +1577,13 @@ $('#panelMode').value = S.settings.panelMode || 'drawer';
 $('#widgetStyle').value = S.settings.widgetStyle || 'dock';
 $('#setListBadges').checked = S.settings.listBadges !== false;
 $('#inlineDraft').checked = S.settings.inlineDraft !== false;
+renderSchedule();
 $('#setPos').value = S.settings.widgetPos || 'br';
 $('#setTheme').value = S.settings.theme || 'system';
 $('#setNameFmt').value = S.settings.resumeNameFmt || 'name_role';
 $('#setAI').checked = S.settings.useAI;
 renderHistory();
+refreshQueue();
 await refreshAI();
 if (S.resume?.text && !S.resume.detected?.aiSkills && aiOn()) enhanceWithAI();
 scan();
