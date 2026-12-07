@@ -46,12 +46,14 @@ $$('[data-icon]').forEach(el => (el.innerHTML = ICON[el.dataset.icon] || ''));
 $$('[data-icon-l]').forEach(el => el.insertAdjacentHTML('afterbegin', ICON[el.dataset.iconL] || ''));
 
 /* ---------------- Collapsible cards ---------------- */
+const DEFAULT_COLLAPSED = new Set(['cBrief', 'aiReqCard', 'cFacts', 'cKw', 'cFix']);
 let collapsed = {};
 try { collapsed = JSON.parse(localStorage.getItem('sl-collapsed') || '{}'); } catch {}
 $$('.card.collapsible').forEach(card => {
   const h = card.querySelector(':scope > h3');
   h.insertAdjacentHTML('beforeend', `<span class="chev">${ICON.chevron}</span>`);
-  if (collapsed[card.id]) card.classList.add('collapsed');
+  const isCollapsed = card.id in collapsed ? !!collapsed[card.id] : DEFAULT_COLLAPSED.has(card.id);
+  if (isCollapsed) card.classList.add('collapsed');
   h.addEventListener('click', e => {
     if (e.target.closest('button')) return;
     card.classList.toggle('collapsed');
@@ -125,6 +127,7 @@ async function scan(manual = false) {
   if (!t || !/^https?:/.test(t.url || '')) return setNoJob();
   const btns = [$('#scanBtn'), $('#scanBtn2')];
   btns.forEach(b => b.disabled = true);
+  $('#tab-match')?.classList.add('scanning');
   try {
     // Same frames the on-page card looks at: the page itself, then embedded job boards (confident only).
     const frames = await chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, files: ['content/extract.js'] });
@@ -135,7 +138,10 @@ async function scan(manual = false) {
     if (own) return setNoJob(own === 'portfolio' ? 'This is your own portfolio, so there is no job to score here.' : own === 'profile' ? 'This is your own profile page, so there is no job to score here.' : 'This page looks like your own resume, so there is no job to score here.');
     setJob(result);
   } catch (e) { setNoJob(`This page can’t be read (${e.message}).`); }
-  finally { btns.forEach(b => b.disabled = false); }
+  finally {
+    $('#tab-match')?.classList.remove('scanning');
+    btns.forEach(b => b.disabled = false);
+  }
 }
 
 function showState(which) {
@@ -193,6 +199,9 @@ function rescore() {
 const pct = v => (v == null ? '–' : Math.round(v * 100));
 const STATUS = { matched: 'check', implied: 'implied', related: 'partial', missing: 'x' };
 
+const RING_C = 2 * Math.PI * 28;
+const ringColor = s => (s >= 75 ? '#10b981' : s >= 55 ? '#f59e0b' : '#f43f5e');
+
 function renderMatch() {
   const m = match;
   const [fg, bg] = tone(m.score);
@@ -202,8 +211,28 @@ function renderMatch() {
   const mustHave = must.filter(s => s.status === 'matched' || s.status === 'implied').length;
   const y = m.years;
   $('#scoreSub').textContent = [matchedResumeLabel ? `Resume: ${matchedResumeLabel}` : '', must.length ? `${mustHave} of ${must.length} must-haves` : '', y.required != null ? `${y.candidate} of ${y.required}+ yrs` : ''].filter(Boolean).join(' · ') || 'Based on skills and keywords';
-  const meter = $('#meter'); meter.style.background = fg; meter.style.width = '0';
-  requestAnimationFrame(() => requestAnimationFrame(() => (meter.style.width = m.score + '%')));
+
+  const ring = $('#scoreRing');
+  if (ring) {
+    ring.style.stroke = ringColor(m.score);
+    ring.style.strokeDasharray = RING_C.toFixed(2);
+    ring.style.strokeDashoffset = RING_C.toFixed(2);
+    const targetOffset = RING_C * (1 - Math.max(0, Math.min(100, m.score)) / 100);
+    requestAnimationFrame(() => requestAnimationFrame(() => (ring.style.strokeDashoffset = targetOffset.toFixed(2))));
+  }
+
+  const gaps = m.skills
+    .filter(s => s.status === 'missing' && (s.importance === 'must' || s.importance === 'important') && !s.generic)
+    .sort((a, b) => (a.importance === 'must' ? 0 : 1) - (b.importance === 'must' ? 0 : 1))
+    .slice(0, 5);
+  const qg = $('#quickGaps');
+  if (qg) {
+    qg.hidden = !gaps.length;
+    qg.innerHTML = gaps.length
+      ? `<span class="qg-lbl">Top gaps</span>${gaps.map(s => `<button type="button" class="qg-chip ${s.importance === 'important' ? 'imp' : ''}" data-skill="${esc(s.name)}" title="Jump to ${esc(s.name)} in Requirements">${esc(s.name)}</button>`).join('')}`
+      : '';
+  }
+
   $('#bars').innerHTML = [['Skills', m.parts.skills], ['Experience', m.parts.experience], ['Keywords', m.parts.keywords], ['Title', m.parts.title], ['Education', m.parts.education]]
     .map(([k, val]) => `<div class="bar ${val == null ? 'na' : ''}"><span>${k}</span><div class="track"><div class="fill" style="width:${val == null ? 0 : pct(val)}%"></div></div><b>${pct(val)}</b></div>`).join('');
 
@@ -242,6 +271,25 @@ function reqRow(r, hidden) {
     <span class="ic">${ICON[STATUS[r.status]]}</span><span class="nm">${esc(r.name)}</span><span class="note">${esc(note)}</span>
     ${r.status === 'missing' ? '<button class="btn ghost small have" title="Add to your skills">I have this</button>' : ''}</div>`;
 }
+
+$('#quickGaps')?.addEventListener('click', e => {
+  const chip = e.target.closest('.qg-chip[data-skill]'); if (!chip) return;
+  const reqCard = $('#cReq');
+  if (reqCard?.classList.contains('collapsed')) {
+    reqCard.classList.remove('collapsed');
+    collapsed.cReq = false;
+    try { localStorage.setItem('sl-collapsed', JSON.stringify(collapsed)); } catch {}
+  }
+  const row = $$('#skillGroups .req').find(el => el.dataset.skill === chip.dataset.skill);
+  if (row) {
+    if (row.hidden) {
+      const g = row.closest('.group');
+      $$('[data-extra]', g).forEach(x => (x.hidden = false));
+      $('[data-more]', g)?.remove();
+    }
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+});
 
 $('#skillGroups').addEventListener('click', async e => {
   if (e.target.closest('[data-more]')) {
@@ -1089,7 +1137,9 @@ $('#profileForm').addEventListener('input', debounce(async () => {
 }, 500));
 
 $('#setWidget').addEventListener('change', e => { S.settings.widget = e.target.checked; save({ settings: S.settings }); });
+$('#widgetStyle').addEventListener('change', e => { S.settings.widgetStyle = e.target.value; save({ settings: S.settings }); });
 $('#setListBadges').addEventListener('change', e => { S.settings.listBadges = e.target.checked; save({ settings: S.settings }); });
+$('#inlineDraft').addEventListener('change', e => { S.settings.inlineDraft = e.target.checked; save({ settings: S.settings }); });
 $('#setPos').addEventListener('change', e => { S.settings.widgetPos = e.target.value; delete S.settings.widgetXY; save({ settings: S.settings }); });
 $('#setTheme').addEventListener('change', e => { S.settings.theme = e.target.value; save({ settings: S.settings }); });
 $('#setNameFmt').addEventListener('change', e => { S.settings.resumeNameFmt = e.target.value; save({ settings: S.settings }); refreshForm(); });
@@ -1251,7 +1301,9 @@ renderTracker();
 if (location.hash === '#tracker') showTab('tracker');
 if (location.hash === '#profile') showTab('profile');
 $('#setWidget').checked = S.settings.widget !== false;
+$('#widgetStyle').value = S.settings.widgetStyle || 'dock';
 $('#setListBadges').checked = S.settings.listBadges !== false;
+$('#inlineDraft').checked = S.settings.inlineDraft !== false;
 $('#setPos').value = S.settings.widgetPos || 'br';
 $('#setTheme').value = S.settings.theme || 'system';
 $('#setNameFmt').value = S.settings.resumeNameFmt || 'name_role';

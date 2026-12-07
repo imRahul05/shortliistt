@@ -59,6 +59,7 @@
       "js": [
         "content/extract.js",
         "content/widget.js",
+        "content/inline-ai.js",
         "content/list-badges.js"
       ],
       "run_at": "document_idle",

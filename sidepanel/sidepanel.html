@@ -25,11 +25,29 @@
 <main>
   <!-- ============ MATCH ============ -->
   <section id="tab-match">
-    <div id="needResume" class="empty" hidden>
-      <div class="empty-icon" data-icon="file"></div>
-      <div class="empty-title">Add your resume to start</div>
-      <p>PDF, DOCX or TXT. It is parsed in your browser and never uploaded anywhere.</p>
-      <button class="btn primary" data-goto="profile">Upload resume</button>
+    <div id="needResume" class="card onboard-card" hidden>
+      <div class="onboard-head">
+        <div class="onboard-icon" data-icon="file"></div>
+        <div>
+          <div class="onboard-title">Get started in 3 quick steps</div>
+          <div class="onboard-sub">100% local — parsed in your browser, never uploaded.</div>
+        </div>
+      </div>
+      <ol class="onboard-steps">
+        <li>
+          <span class="step-num">1</span>
+          <div class="step-body"><b>Upload your resume</b><span>PDF, DOCX, or TXT</span></div>
+        </li>
+        <li>
+          <span class="step-num">2</span>
+          <div class="step-body"><b>Confirm your contact links in Profile</b><span>Enables 1-click application autofill</span></div>
+        </li>
+        <li>
+          <span class="step-num">3</span>
+          <div class="step-body"><b>Open any job</b><span>LinkedIn, Indeed, Naukri, Greenhouse &amp; more</span></div>
+        </li>
+      </ol>
+      <button class="btn primary block shine" data-goto="profile">Upload resume →</button>
     </div>
 
     <div id="noJob" class="empty" hidden>
@@ -59,13 +77,19 @@
     <div id="result" hidden>
       <div class="card score-card">
         <div class="score-top">
-          <div class="score-num"><span id="scoreNum">0</span><small>%</small></div>
+          <div class="score-ring-wrap">
+            <svg class="score-ring" width="68" height="68" viewBox="0 0 68 68" aria-hidden="true">
+              <circle class="score-ring-bg" cx="34" cy="34" r="28" fill="none" stroke-width="5.5"/>
+              <circle id="scoreRing" class="score-ring-fg" cx="34" cy="34" r="28" fill="none" stroke-width="5.5" stroke-linecap="round" stroke-dasharray="175.93" stroke-dashoffset="175.93"/>
+            </svg>
+            <div class="score-num"><span id="scoreNum">0</span><small>%</small></div>
+          </div>
           <div class="score-side">
             <span class="verdict" id="verdict"></span>
             <div class="score-sub" id="scoreSub"></div>
           </div>
         </div>
-        <div class="meter"><i id="meter"></i></div>
+        <div id="quickGaps" class="quick-gaps" hidden></div>
         <div id="bars" class="bars"></div>
         <div class="track-row" id="trackRow">
           <span class="muted small">Application</span>
@@ -299,7 +323,10 @@
     <div class="card">
       <h3>Settings</h3>
       <label class="toggle"><span>Floating score card on job pages</span><input type="checkbox" id="setWidget"></label>
+      <label class="toggle"><span>Widget style</span>
+        <select id="widgetStyle"><option value="dock">Magnetic right-edge dock</option><option value="card">Floating corner card</option></select></label>
       <label class="toggle"><span>Inline match badges on job search lists</span><input type="checkbox" id="setListBadges"></label>
+      <label class="toggle"><span>Inline ✨ Draft button in form textareas</span><input type="checkbox" id="inlineDraft"></label>
       <label class="toggle"><span>Card position</span>
         <select id="setPos"><option value="br">Bottom right</option><option value="bl">Bottom left</option><option value="tr">Top right</option><option value="tl">Top left</option></select></label>
       <label class="toggle"><span>Appearance</span>

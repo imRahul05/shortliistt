@@ -17,16 +17,33 @@
   <div class="job-chip" id="jobChip">No job selected</div>
   <div class="score-live" id="scoreLive" title="Live match score for this job"></div>
   <div class="spacer"></div>
-  <label class="ctl" title="Template"><span>Style</span><select id="tpl">
-    <option value="latex">LaTeX</option><option value="classic">Classic</option><option value="modern">Modern</option><option value="compact">Compact</option></select></label>
-  <label class="ctl" title="Page length"><span>Length</span><select id="pages"><option value="1">Fit to 1 page</option><option value="2">Up to 2 pages</option></select></label>
-  <label class="ctl" title="Paper size"><span>Paper</span><select id="psize"><option>Letter</option><option>A4</option></select></label>
-  <label class="toggle-inline" title="Highlight job skills in the preview"><input type="checkbox" id="hl"> Highlight</label>
-  <button class="btn small ghost icon" id="themeBtn" title="Theme"></button>
-  <button class="btn small ghost" id="resetBtn" title="Discard edits and reload your uploaded resume">Reset</button>
-  <button class="btn small" id="proofBtn" data-icon-l="check">Proofread</button>
-  <button class="btn small" id="txtBtn">TXT</button>
-  <button class="btn small" id="docxBtn">DOCX</button>
+  <div class="popover-wrap" id="customizeWrap">
+    <button class="btn small" id="customizeBtn" aria-expanded="false" aria-haspopup="true">Customize <span class="caret" aria-hidden="true">▾</span></button>
+    <div class="popover" id="customizeMenu" hidden>
+      <div class="pop-sec">
+        <div class="pop-title">Layout &amp; Style</div>
+        <label class="pop-row" title="Template"><span>Style</span><select id="tpl">
+          <option value="latex">LaTeX</option><option value="classic">Classic</option><option value="modern">Modern</option><option value="compact">Compact</option></select></label>
+        <label class="pop-row" title="Page length"><span>Length</span><select id="pages"><option value="1">Fit to 1 page</option><option value="2">Up to 2 pages</option></select></label>
+        <label class="pop-row" title="Paper size"><span>Paper</span><select id="psize"><option>Letter</option><option>A4</option></select></label>
+        <label class="pop-row toggle-inline" title="Highlight job skills in the preview"><span>Highlight skills</span><input type="checkbox" id="hl"></label>
+      </div>
+      <div class="pop-div"></div>
+      <div class="pop-sec">
+        <div class="pop-title">Tools &amp; Export</div>
+        <div class="pop-row"><span>Theme</span><button class="btn small ghost icon" id="themeBtn" title="Theme"></button></div>
+        <div class="pop-actions">
+          <button class="btn small" id="proofBtn" data-icon-l="check">Proofread</button>
+          <button class="btn small ghost" id="resetBtn" title="Discard edits and reload your uploaded resume">Reset</button>
+        </div>
+        <div class="pop-actions">
+          <button class="btn small" id="txtBtn">TXT</button>
+          <button class="btn small" id="docxBtn">DOCX</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <button class="btn small attach" id="attachBtn" hidden title="Save tailored resume and auto-attach on the application page">✓ Save &amp; Attach</button>
   <button class="btn small primary" id="pdfBtn">Download PDF</button>
 </header>
 
@@ -39,25 +56,37 @@
         <div class="t-head"><h3 id="tailorTitle">Tailor for this job</h3><button class="btn small ghost" id="undoBtn" disabled title="Undo the last change (Ctrl+Z)" data-icon-l="undo">Undo</button></div>
         <div id="noJobMsg" class="muted small" hidden>Open a job and click “Tailor resume” in the Shortlist panel to see live matching here. You can still edit and export.</div>
         <div id="tailorBody">
-          <div class="score-row">
-            <div><div class="big" id="scoreNow">–</div><div class="muted small">now</div></div>
-            <div class="muted">from</div>
-            <div><div class="big muted" id="scoreBase">–</div><div class="muted small">original</div></div>
-            <span class="delta" id="scoreDelta" hidden></span>
-            <div class="verdict" id="verdictNow"></div>
+          <div class="score-hero">
+            <div class="score-ring" id="scoreRing">
+              <svg viewBox="0 0 76 76" width="76" height="76" aria-hidden="true">
+                <circle class="ring-track" cx="38" cy="38" r="31"></circle>
+                <circle class="ring-fill" id="scoreRingFill" cx="38" cy="38" r="31"></circle>
+              </svg>
+              <div class="ring-center">
+                <span class="ring-num" id="scoreNow">–</span><span class="ring-pct">%</span>
+              </div>
+            </div>
+            <div class="score-meta">
+              <div class="score-meta-top">
+                <div class="verdict" id="verdictNow"></div>
+                <span class="delta" id="scoreDelta" hidden></span>
+              </div>
+              <div class="score-sub muted small">Original: <b id="scoreBase">–</b></div>
+            </div>
           </div>
           <div class="auto-row">
             <button class="btn block shine" id="autoBtn" data-icon-l="spark">Tailor resume to 90+</button>
             <button class="btn ghost" id="stopAutoBtn" hidden title="Stop AI polishing and keep improvements made so far">Stop</button>
           </div>
           <p class="muted small auto-hint" id="autoHint">One click: keeps your exact format, aligns headline, skills, summary &amp; keywords, and auto-attaches for autofill. Undo anytime.</p>
+          <div id="quickSkills" class="quick-skills" hidden></div>
           <div id="steps" class="steps"></div>
           <div id="aiOut" class="ai-out" hidden></div>
         </div>
       </div>
 
       <div class="card collapsible collapsed" id="rewriteCard">
-        <h3>Rewrite a section with AI <span class="muted small" id="aiState" style="font-weight:400"></span></h3>
+        <h3>Rewrite a section with AI <span class="muted small" id="aiState" style="font-weight:400"></span><span class="chev"></span></h3>
         <p class="muted small" style="margin:0 0 8px">Stronger verbs and the job’s wording, same facts. You review every line.</p>
         <div class="row">
           <select id="aiSec" class="sec-select"></select>
@@ -65,8 +94,8 @@
         </div>
       </div>
 
-      <div class="card editor">
-        <h3>Edit <span class="muted small" style="font-weight:400">· “- ” bullets · **bold** · *italic* · [text](link) · Tab = right column</span></h3>
+      <div class="card editor collapsible" id="editorCard">
+        <h3>Manual &amp; Markdown Edit <span class="muted small" style="font-weight:400">· “- ” bullets · **bold** · *italic* · [text](link)</span><span class="chev"></span></h3>
         <label class="field">Name<input type="text" id="fName"></label>
         <label class="field">Headline<input type="text" id="fHeadline" placeholder="Senior Software Engineer · Java · AWS"></label>
         <label class="field">Contact (separate with |)<input type="text" id="fContact"></label>

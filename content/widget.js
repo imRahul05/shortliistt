@@ -23,11 +23,12 @@
   }
 
   let alive = true, lastUrl = '', lastHash = '', settleUntil = 0, timer = null, state = null;
-  let settings = { widget: true, widgetPos: 'br' };
+  let settings = { widget: true, widgetPos: 'br', widgetStyle: 'dock' };
   let userMin = sessionStorage.getItem('shortlist-min') === '1';
   let panelOpen = false;
   let expandedWhileOpen = false;
   const isMinimized = () => userMin || (panelOpen && !expandedWhileOpen);
+  const isDock = () => settings.widgetStyle !== 'card';
   const dismissed = new Set();
 
   const send = msg => new Promise(res => {
@@ -58,7 +59,7 @@
     .card{width:292px;background:var(--bg);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);overflow:hidden;animation:pop .22s cubic-bezier(.22,1,.36,1)}
     @keyframes pop{from{opacity:0;transform:scale(.95) translateY(4px)}to{opacity:1;transform:none}}
     .head{display:flex;align-items:center;gap:8px;padding:10px 10px 0 14px;cursor:grab;user-select:none;touch-action:none}
-    .head:active,.pill:active{cursor:grabbing}
+    .head:active,.pill:active,.dock:active{cursor:grabbing}
     .mark{width:18px;height:18px;border-radius:5px;background:var(--fg);display:grid;place-items:center}
     .mark svg{width:11px;height:11px;stroke:var(--bg)}
     .brand{font-weight:600;font-size:12.5px;letter-spacing:-.01em;flex:1}
@@ -66,9 +67,15 @@
     .ib:hover{background:var(--soft);color:var(--fg)}
     .ib svg{width:14px;height:14px}
     .body{padding:10px 14px 14px}
-    .score{display:flex;align-items:baseline;gap:8px}
-    .num{font-size:34px;font-weight:600;letter-spacing:-.04em;line-height:1;font-variant-numeric:tabular-nums}
-    .num small{font-size:15px;color:var(--mut);font-weight:500;margin-left:1px}
+    .score{display:flex;align-items:center;gap:10px}
+    .score-meta{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0}
+    .ring{position:relative;display:inline-grid;place-items:center;flex:none}
+    .ring svg{display:block;transform:rotate(-90deg)}
+    .ring .rk{fill:none;stroke:var(--soft)}
+    .ring .rp{fill:none;stroke-linecap:round;transition:stroke-dashoffset .55s cubic-bezier(.22,1,.36,1)}
+    .ring-val{position:absolute;inset:0;display:grid;place-items:center;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.03em;color:var(--fg);line-height:1}
+    .num{font-size:32px;font-weight:600;letter-spacing:-.04em;line-height:1;font-variant-numeric:tabular-nums}
+    .num small{font-size:14px;color:var(--mut);font-weight:500;margin-left:1px}
     .verdict{font-size:12px;font-weight:600;padding:2px 8px;border-radius:99px}
     .bar{height:4px;border-radius:99px;background:var(--soft);margin:10px 0 10px;overflow:hidden}
     .bar i{display:block;height:100%;border-radius:99px;transition:width .6s cubic-bezier(.2,.8,.2,1)}
@@ -84,7 +91,16 @@
     .btn svg{width:13px;height:13px}
     .pill{all:unset;cursor:pointer;display:flex;align-items:center;gap:7px;padding:7px 12px 7px 8px;background:var(--bg);border:1px solid var(--line);border-radius:99px;box-shadow:var(--shadow);font-weight:600;font-variant-numeric:tabular-nums;animation:pop .2s cubic-bezier(.22,1,.36,1);transition:transform .15s,box-shadow .15s}
     .pill:hover{transform:translateY(-1px);box-shadow:0 4px 16px rgba(0,0,0,.14)}
-    @media (prefers-reduced-motion:reduce){.card,.pill,.wrap{animation:none!important}}
+    .dock{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:7px;padding:10px 7px 10px 9px;background:var(--bg);border:1px solid var(--line);border-right:none;border-radius:14px 0 0 14px;box-shadow:var(--shadow);user-select:none;touch-action:none;animation:dockIn .22s cubic-bezier(.22,1,.36,1);transition:padding-right .18s cubic-bezier(.22,1,.36,1),box-shadow .18s}
+    .dock:hover{padding-right:13px;box-shadow:0 2px 4px rgba(0,0,0,.08),0 10px 28px rgba(0,0,0,.16)}
+    @keyframes dockIn{from{opacity:0;transform:translateX(14px)}to{opacity:1;transform:none}}
+    .dock-mark{display:flex;flex-direction:column;align-items:center;gap:4px}
+    .dock-mark .mark{width:16px;height:16px;border-radius:5px}
+    .dock-mark .mark svg{width:9.5px;height:9.5px}
+    .dock-lbl{writing-mode:vertical-rl;transform:rotate(180deg);font-size:10px;font-weight:600;letter-spacing:.05em;color:var(--mut);line-height:1}
+    .dock-badge{width:34px;height:34px;border-radius:99px;display:grid;place-items:center;background:var(--goodbg);color:var(--good)}
+    .dock-badge svg{width:15px;height:15px}
+    @media (prefers-reduced-motion:reduce){.card,.pill,.dock,.wrap{animation:none!important}}
     .pill .mark{width:20px;height:20px;border-radius:99px}
     .dot{width:7px;height:7px;border-radius:99px}
     .muted{color:var(--mut)}
@@ -143,6 +159,29 @@
   const STATUS = { saved: 'Saved', applied: 'Applied', interview: 'Interviewing', offer: 'Offer', rejected: 'Rejected', ghosted: 'No response' };
   const ago = t => { const d = Math.max(0, Math.floor((Date.now() - t) / 864e5)); return d === 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`; };
   const tone = s => (s >= 75 ? ['var(--good)', 'var(--goodbg)'] : s >= 55 ? ['var(--warn)', 'var(--warnbg)'] : ['var(--bad)', 'var(--badbg)']);
+  function scoreRingSvg(score, fg, size = 36, sw = 3.2, showPct = true) {
+    const s = Math.max(0, Math.min(100, Math.round(Number(score) || 0)));
+    const r = (size - sw) / 2;
+    const c = 2 * Math.PI * r;
+    const off = c * (1 - s / 100);
+    const fs = size <= 36 ? 9.5 : 11.5;
+    return `<span class="ring" style="width:${size}px;height:${size}px">
+      <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true">
+        <circle class="rk" cx="${size / 2}" cy="${size / 2}" r="${r.toFixed(2)}" stroke-width="${sw}"/>
+        <circle class="rp" cx="${size / 2}" cy="${size / 2}" r="${r.toFixed(2)}" stroke-width="${sw}" stroke="${fg}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}"/>
+      </svg>
+      ${showPct ? `<span class="ring-val" style="font-size:${fs}px">${s}%</span>` : ''}
+    </span>`;
+  }
+  function renderDockTab({ score = null, fg = 'var(--good)', label = 'Shortlist', title = 'Shortlist', icon = null } = {}) {
+    const topVisual = score != null
+      ? scoreRingSvg(score, fg, 36, 3.2, true)
+      : `<span class="dock-badge">${icon || ICON.mark}</span>`;
+    return `<button class="dock" data-a="expand" title="${esc(title)}">
+      ${topVisual}
+      <span class="dock-mark"><span class="mark">${ICON.mark}</span><span class="dock-lbl">${esc(label)}</span></span>
+    </button>`;
+  }
 
   let dragging = false, didDrag = false;
   function clampXY(x, y) {
@@ -153,7 +192,38 @@
       y: Math.max(8, Math.min(window.innerHeight - h - 8, y)),
     };
   }
+  function clampDockY(y) {
+    const r = host.getBoundingClientRect();
+    const h = r.height || 108;
+    return Math.max(8, Math.min(Math.max(8, window.innerHeight - h - 8), y));
+  }
   function place() {
+    if (isDock()) {
+      if (isMinimized()) {
+        host.style.right = '0px';
+        host.style.left = 'auto';
+        host.style.bottom = 'auto';
+        host.style.top = typeof settings.dockY === 'number' ? clampDockY(settings.dockY) + 'px' : '42%';
+        return;
+      }
+      if (settings.widgetXY && typeof settings.widgetXY.x === 'number' && typeof settings.widgetXY.y === 'number') {
+        const { x, y } = clampXY(settings.widgetXY.x, settings.widgetXY.y);
+        host.style.top = y + 'px';
+        host.style.left = x + 'px';
+        host.style.bottom = 'auto';
+        host.style.right = 'auto';
+        return;
+      }
+      const r = host.getBoundingClientRect();
+      const h = r.height || 340;
+      const prefY = typeof settings.dockY === 'number' ? settings.dockY : Math.round(window.innerHeight * 0.16);
+      const y = Math.max(16, Math.min(Math.max(16, window.innerHeight - h - 16), prefY));
+      host.style.top = y + 'px';
+      host.style.right = '16px';
+      host.style.left = 'auto';
+      host.style.bottom = 'auto';
+      return;
+    }
     if (settings.widgetXY && typeof settings.widgetXY.x === 'number' && typeof settings.widgetXY.y === 'number') {
       const { x, y } = clampXY(settings.widgetXY.x, settings.widgetXY.y);
       host.style.top = y + 'px';
@@ -171,11 +241,12 @@
   function mount() { if (!host.isConnected) document.documentElement.appendChild(host); place(); }
   function hide() { host.remove(); state = null; }
 
-  // Drag the card (by its header) or minimized pill anywhere on screen and persist position.
+  // Drag the card (by its header), minimized pill anywhere on screen, or dock tab vertically along the right edge.
   root.addEventListener('pointerdown', e => {
     if (e.button !== 0 || e.target.closest('.ib')) return;
-    const handle = e.target.closest('.head, .pill');
+    const handle = e.target.closest('.head, .pill, .dock');
     if (!handle) return;
+    const isDockDrag = handle.classList.contains('dock');
     const startX = e.clientX, startY = e.clientY;
     const rect = host.getBoundingClientRect();
     const origX = rect.left, origY = rect.top;
@@ -184,6 +255,14 @@
       const dx = ev.clientX - startX, dy = ev.clientY - startY;
       if (!moved && Math.hypot(dx, dy) < 5) return;
       moved = true; dragging = true; didDrag = true;
+      if (isDockDrag) {
+        const y = clampDockY(origY + dy);
+        host.style.right = '0px';
+        host.style.left = 'auto';
+        host.style.bottom = 'auto';
+        host.style.top = y + 'px';
+        return;
+      }
       const { x, y } = clampXY(origX + dx, origY + dy);
       host.style.left = x + 'px';
       host.style.top = y + 'px';
@@ -195,18 +274,26 @@
       window.removeEventListener('pointerup', onUp);
       if (moved) {
         const r = host.getBoundingClientRect();
-        const xy = clampXY(r.left, r.top);
-        settings = { ...settings, widgetXY: xy };
-        chrome.storage.local.get('settings', ({ settings: s }) => {
-          chrome.storage.local.set({ settings: { ...(s || {}), widgetXY: xy } });
-        });
+        if (isDockDrag) {
+          const dockY = clampDockY(r.top);
+          settings = { ...settings, dockY };
+          chrome.storage.local.get('settings', ({ settings: s }) => {
+            chrome.storage.local.set({ settings: { ...(s || {}), dockY } });
+          });
+        } else {
+          const xy = clampXY(r.left, r.top);
+          settings = { ...settings, widgetXY: xy };
+          chrome.storage.local.get('settings', ({ settings: s }) => {
+            chrome.storage.local.set({ settings: { ...(s || {}), widgetXY: xy } });
+          });
+        }
         setTimeout(() => { dragging = false; didDrag = false; }, 60);
       }
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   });
-  window.addEventListener('resize', () => { if (host.isConnected && settings.widgetXY) place(); });
+  window.addEventListener('resize', () => { if (host.isConnected) place(); });
 
   let preferScore = false, dismissTailorSwap = false;
   function rerenderCurrent() {
@@ -239,19 +326,26 @@
     if (r.state === 'noresume') {
       state = r;
       if (minimized) {
-        W.innerHTML = `<button class="pill" data-a="expand" title="Shortlist — Add resume"><span class="mark">${ICON.mark}</span>Shortlist</button>`;
+        W.innerHTML = isDock()
+          ? renderDockTab({ label: 'Shortlist', title: 'Shortlist — Add resume', icon: ICON.spark })
+          : `<button class="pill" data-a="expand" title="Shortlist — Add resume"><span class="mark">${ICON.mark}</span>Shortlist</button>`;
+        place();
         return;
       }
       W.innerHTML = `<div class="card"><div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span><button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide">${ICON.x}</button></div>
         <div class="body"><div class="job">${esc(job.title)}</div><div class="sub">Job detected${job.company ? ' · ' + esc(job.company) : ''}</div>
         <p class="muted" style="margin-top:8px;font-size:12px">Add your resume once to see how well you match every job you open.</p>
         <button class="btn" data-a="open">Add resume ${ICON.arrow}</button></div></div>`;
+      requestAnimationFrame(() => { if (host.isConnected) place(); });
       return;
     }
     state = r;
     const [fg, bg] = tone(r.score);
     if (minimized) {
-      W.innerHTML = `<button class="pill" data-a="expand" title="Shortlist — ${esc(r.verdict)}"><span class="mark">${ICON.mark}</span>${r.score}%<span class="dot" style="background:${fg}"></span></button>`;
+      W.innerHTML = isDock()
+        ? renderDockTab({ score: r.score, fg, label: 'Shortlist', title: `Shortlist — ${r.score}% · ${r.verdict}` })
+        : `<button class="pill" data-a="expand" title="Shortlist — ${esc(r.verdict)}"><span class="mark">${ICON.mark}</span>${r.score}%<span class="dot" style="background:${fg}"></span></button>`;
+      place();
       return;
     }
     const missing = r.missing.slice(0, 4);
@@ -261,7 +355,10 @@
       <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span>${formPill}
         <button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide on this page">${ICON.x}</button></div>
       <div class="body">
-        <div class="score"><span class="num">${r.score}<small>%</small></span><span class="verdict" style="color:${fg};background:${bg}">${esc(r.verdict)}</span></div>
+        <div class="score">
+          ${scoreRingSvg(r.score, fg, 44, 4, false)}
+          <div class="score-meta"><span class="num">${r.score}<small>%</small></span><span class="verdict" style="color:${fg};background:${bg}">${esc(r.verdict)}</span></div>
+        </div>
         <div class="bar"><i style="width:${r.score}%;background:${fg}"></i></div>
         <div class="job" title="${esc(r.title)}">${esc(r.title)}</div>
         <div class="sub">${esc([r.company, r.yearsLine].filter(Boolean).join(' · '))}</div>
@@ -273,6 +370,7 @@
         <div class="track">${r.app && r.app.status !== 'saved' ? `<span class="ok">✓ ${r.app.status === 'applied' ? `Applied ${r.app.appliedAt ? ago(r.app.appliedAt) : ''}` : esc(STATUS[r.app.status] || r.app.status)}</span><button class="lnk" data-a="open">Update</button>` : `<button class="lnk" data-a="applied">✓ Mark as applied</button><span class="muted">tracks it &amp; reminds you in a week</span>`}</div>
         ${aiHtml ? `<div class="ai-box">${aiHtml}</div>` : ''}
       </div></div>`;
+    requestAnimationFrame(() => { if (host.isConnected) place(); });
   }
 
   root.addEventListener('click', async e => {
@@ -393,7 +491,19 @@
     mount();
     if (isMinimized()) {
       const scoreBit = state?.score != null ? ` · ${state.score}%` : '';
-      W.innerHTML = `<button class="pill" data-a="expand" title="Shortlist — ${esc(KIND_TEXT[form.kind] || 'Autofill')}"><span class="mark">${ICON.mark}</span>Autofill${scoreBit}</button>`;
+      if (isDock()) {
+        const fg = state?.score != null ? tone(state.score)[0] : 'var(--good)';
+        W.innerHTML = renderDockTab({
+          score: state?.score ?? null,
+          fg,
+          label: 'Autofill',
+          title: `Shortlist — ${KIND_TEXT[form.kind] || 'Autofill'}${scoreBit}`,
+          icon: ICON.bolt,
+        });
+      } else {
+        W.innerHTML = `<button class="pill" data-a="expand" title="Shortlist — ${esc(KIND_TEXT[form.kind] || 'Autofill')}"><span class="mark">${ICON.mark}</span>Autofill${scoreBit}</button>`;
+      }
+      place();
       return;
     }
     const offerSignup = form.kind === 'signin' && !form.account && !!form.signupAction;
@@ -456,6 +566,7 @@
         ${renderCoverBox()}
         ${formNote ? `<div class="note">${formNote}</div>` : ''}
       </div></div>`;
+    requestAnimationFrame(() => { if (host.isConnected) place(); });
   }
   async function runCoverLetter(userPrompt = '') {
     clState = { loading: true, msg: userPrompt ? 'Rewriting with your prompt…' : 'Writing cover letter for this role…' };
@@ -809,6 +920,19 @@
         document.title = e.data.title.trim();
       } else if (e.data.type === 'shortlist-print-done') {
         restoreStudioTitle();
+      } else if (e.data.type === 'shortlist-studio-attach') {
+        closeStudioOverlay();
+        if (form) {
+          preferScore = false;
+          if (userMin) { userMin = false; sessionStorage.removeItem('shortlist-min'); }
+          runAutofill('✓ Tailored resume saved & attached · ', true);
+        } else {
+          confirmNote = '<span class="ok" style="color:var(--good);font-weight:600">✓ Tailored resume saved &amp; ready for autofill</span>';
+          renderConfirm();
+          setTimeout(() => {
+            if (confirmNote.includes('Tailored resume saved')) { confirmNote = ''; renderConfirm(); }
+          }, 4000);
+        }
       }
     };
     window.addEventListener('message', studioMsgHandler);
@@ -837,7 +961,7 @@
   });
   chrome.storage.onChanged.addListener((ch, area) => {
     if (area !== 'local' || !alive) return;
-    if (ch.settings) { settings = { ...settings, ...(ch.settings.newValue || {}) }; theme(); if (!settings.widget) hide(); else place(); }
+    if (ch.settings) { settings = { ...settings, ...(ch.settings.newValue || {}) }; theme(); if (!settings.widget) hide(); else { rerenderCurrent(); place(); } }
     if (ch.resume || ch.resumes || ch.profile || ch.profileData || ch.tailored || ch.settings) { lastHash = ''; schedule(300); }
   });
 })();

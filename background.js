@@ -4,6 +4,7 @@ import { parseResumeModel, modelToText, modelSections, addSkills, alignHeadline,
 import { modelToDocx, letterToDocx } from './lib/docx.js';
 import { templateLetter, defaultLetterMeta, relevantEntries } from './lib/letter.js';
 import { aiAvailability, aiCoverLetter, aiShortAnswer } from './lib/ai.js';
+import { sanitizeCompany } from './lib/ai-guide.js';
 import { scanForm, autofillPage, clickAction, scrollToField, fillCoverLetter, generatePassword } from './lib/autofill.js';
 import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from './lib/screening.js';
 import { upsertApp, getApps, appKey, dueFollowUps, daysAgo } from './lib/tracker.js';
@@ -414,6 +415,94 @@ async function autofillTab(tabId, opts = {}) {
   return { ...t, steps, stepName: scan.stepName, tailoredAttached: !!(t.attached && resolved.tailored), resumeName: resolved.name, kind: scan.kind, host: scan.host, generated, usedSaved: scan.kind === 'signin' && !!password, noEmail: !profile.email, actions: scan.actions };
 }
 
+async function inlineDraftAnswerForTab(tabId, { question = '', currentText = '', mode = 'default' } = {}) {
+  const { profile, resume, tailored, currentJob, settings } = await mergedAutofillProfile();
+  if (!resume?.text) return { ok: false, error: 'Upload your resume in Shortlist → Profile first.' };
+  const targetJob = await resolveTargetJob(tabId, currentJob);
+  const jobA = targetJob?.description ? analyzeJob(targetJob) : null;
+  const tailoredModel = targetJob?.url ? tailored[targetJob.url] : null;
+  const model = tailoredModel || parseResumeModel(resume.rich || resume.text, { serif: resume.serif, pages: resume.pages, pageSize: resume.pageSize?.name });
+  const resumeText = tailoredModel ? modelToText(tailoredModel) : resume.text;
+  const knowledge = buildCandidateKnowledge({ resumeText: resume.text, tailoredText: tailoredModel ? resumeText : '', job: targetJob, profile });
+
+  // 1. Deterministic instant factual answer for standard screening questions in default mode.
+  if (mode === 'default') {
+    const screening = answerScreeningQuestion(question, knowledge);
+    if (screening) return { ok: true, answer: screening, source: 'screening' };
+  }
+
+  // 2. Chrome built-in on-device AI (Gemini Nano) when enabled and available.
+  const baseQuestion = String(question || '').trim() || 'Why are you a strong fit for this role?';
+  let adjustedQuestion = baseQuestion;
+  if (mode === 'shorter') {
+    adjustedQuestion += currentText
+      ? ` (Rewrite the draft below to be much shorter and tighter — 1-2 crisp sentences, max 30 words. Draft: "${currentText.slice(0, 600)}")`
+      : ' (Keep the answer very concise: 1-2 crisp sentences, max 30 words.)';
+  } else if (mode === 'technical') {
+    adjustedQuestion += currentText
+      ? ` (Rewrite the draft below to be more technical and concrete, naming specific tools, architecture, and measurable outcomes from the resume. Draft: "${currentText.slice(0, 600)}")`
+      : ' (Be concrete and technical: emphasize specific technologies, architecture, and measurable impact from the resume.)';
+  }
+  if (settings?.useAI !== false) {
+    try {
+      const avail = await aiAvailability();
+      if (avail === 'available') {
+        const ac = new AbortController();
+        const tmr = setTimeout(() => ac.abort(), 10000);
+        try {
+          const ans = (await aiShortAnswer({ jobA, resumeText, question: adjustedQuestion, profile }, { signal: ac.signal })).trim();
+          if (ans) return { ok: true, answer: ans, source: 'ai' };
+        } finally {
+          clearTimeout(tmr);
+        }
+      }
+    } catch {}
+  }
+
+  // 3. Deterministic tailored fallback from matching skills + top relevant resume bullet + job title/company.
+  const lowerLead = s => (s.length > 1 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'a' && s[1] <= 'z') ? s[0].toLowerCase() + s.slice(1) : s;
+  const company = sanitizeCompany(targetJob?.company || jobA?.company || '');
+  const role = String(targetJob?.title || jobA?.title || '').trim();
+  const jdMatched = knowledge.allSkills.filter(s => knowledge.jdSkills.has(s.name) && !s.generic).map(s => s.name);
+  const coreSkills = knowledge.allSkills.filter(s => !s.generic && s.cat !== 'Soft skills' && s.cat !== 'Practices').map(s => s.name);
+  const topSkills = (jdMatched.length ? jdMatched : coreSkills).slice(0, mode === 'technical' ? 6 : 4);
+  const skillPhrase = topSkills.length > 1
+    ? `${topSkills.slice(0, -1).join(', ')} and ${topSkills[topSkills.length - 1]}`
+    : (topSkills[0] || '');
+  const highlights = (jobA ? relevantEntries(model, jobA) : []).filter(Boolean);
+  const fallbackBullet = resumeText.split('\n').map(l => l.trim()).find(l => /^[-•*]\s+\S{20,}/.test(l)) || '';
+  const bullet = (highlights[0] || fallbackBullet).replace(/^[-•*\s]+/, '').replace(/\.+$/, '').trim();
+  const yearsBit = knowledge.years ? `${knowledge.years}+ years of experience` : 'hands-on experience';
+  const roleBit = role ? `the ${role} role${company ? ` at ${company}` : ''}` : (company ? `your team at ${company}` : 'this role');
+  const qLc = baseQuestion.toLowerCase();
+
+  let draft = '';
+  if (mode === 'shorter') {
+    if (bullet && skillPhrase) draft = `With ${yearsBit} in ${skillPhrase}, I ${lowerLead(bullet)} and am excited to bring this to ${roleBit}.`;
+    else if (skillPhrase) draft = `I bring ${yearsBit} working with ${skillPhrase} and would love to contribute to ${roleBit}.`;
+    else draft = `I bring relevant ${yearsBit} and am excited to contribute to ${roleBit}.`;
+  } else if (mode === 'technical') {
+    const parts = [];
+    if (skillPhrase) parts.push(`My core technical stack includes ${skillPhrase}${knowledge.years ? ` across ${knowledge.years}+ years of production engineering` : ''}.`);
+    if (bullet) parts.push(`Most relevantly, I ${lowerLead(bullet)}.`);
+    parts.push(`I am eager to apply this technical background to deliver reliable, high-impact work in ${roleBit}.`);
+    draft = parts.join(' ');
+  } else if (/\b(project|challenge|proud|accomplish|achieve|example)\b/i.test(qLc)) {
+    const parts = [];
+    if (bullet) parts.push(`A highlight from my recent work is when I ${lowerLead(bullet)}.`);
+    if (skillPhrase) parts.push(`That work drew heavily on ${skillPhrase}, which maps directly to ${roleBit}.`);
+    else parts.push(`That experience prepared me well to make an immediate impact in ${roleBit}.`);
+    draft = parts.join(' ');
+  } else {
+    const parts = [];
+    parts.push(`I am excited about ${roleBit} because it aligns closely with my ${yearsBit}${skillPhrase ? ` in ${skillPhrase}` : ''}.`);
+    if (bullet) parts.push(`In my recent work, I ${lowerLead(bullet)}.`);
+    parts.push(`I would love to bring that same ownership and execution to ${company || 'your team'}.`);
+    draft = parts.join(' ');
+  }
+  return { ok: true, answer: draft, source: 'fallback' };
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const tabId = sender.tab?.id;
   const formTab = msg?.tabId ?? tabId;
@@ -442,6 +531,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg?.type === 'autofill' && formTab != null) { autofillTab(formTab, { selectedIds: msg.selectedIds, overwrite: msg.overwrite, agreeTerms: msg.agreeTerms }).then(reply, e => reply({ error: e.message })); return true; }
   if (msg?.type === 'quick-tailor' && formTab != null) { quickTailorForTab(formTab).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'cover-letter-fill' && formTab != null) { coverLetterForTab(formTab, { userPrompt: msg.userPrompt || '' }).then(reply, e => reply({ ok: false, error: e.message })); return true; }
+  if (msg?.type === 'inline-draft-answer' && formTab != null) {
+    inlineDraftAnswerForTab(formTab, { question: msg.question || '', currentText: msg.currentText || '', mode: msg.mode || 'default' })
+      .then(reply, e => reply({ ok: false, error: e.message }));
+    return true;
+  }
   if (msg?.type === 'open-studio') {
     const hash = msg.hash || '';
     const openNewTab = () => chrome.tabs.create({ url: chrome.runtime.getURL('studio/studio.html' + hash) }).then(() => reply({ ok: true, overlay: false }), e => reply({ ok: false, error: e.message }));
