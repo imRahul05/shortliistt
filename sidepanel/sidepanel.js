@@ -1,4 +1,4 @@
-import { getState, save, addHistory, fileToDataURL } from '../lib/storage.js';
+import { getState, save, addHistory, fileToDataURL, DEFAULT_LOCAL_AI } from '../lib/storage.js';
 import { analyzeJob, matchJob, pickBestResume, allResumes, effectiveProfile, isOwnContent, findSkills, experienceRanges, experienceIntervals, workText, candidateYears } from '../lib/matcher.js';
 import { SKILLS, SKILL_BY_NAME } from '../lib/skills.js';
 import { extractResumeFile, cleanResumeText, stripRich } from '../lib/resume-parser.js';
@@ -6,13 +6,13 @@ import { templateLetter, defaultLetterMeta, relevantEntries } from '../lib/lette
 import { STATUSES, STATUS_LABEL, appKey, getApps, upsertApp, removeApp, dueFollowUps, agoText, toCSV } from '../lib/tracker.js';
 import { importGitHub, importLinkedIn, githubUsername, mergeList, KEYS, yearsFromWork, fmtYM, parseMonth } from '../lib/importers.js';
 import { parseResumeModel, modelToText, modelSections } from '../lib/resume-model.js';
-import { aiAvailability, AI_LABEL, aiInsights, aiAnswer, aiCoverLetter, downloadModel, aiParseResume, aiJobRequirements, summarizeJob } from '../lib/ai.js';
+import { getActiveAIEngine, AI_LABEL, aiInsights, aiAnswer, aiCoverLetter, downloadModel, aiParseResume, aiJobRequirements, summarizeJob } from '../lib/ai.js';
 import { $, $$, toast, md, download, busy, scoreClass, scoreColor, ICON, MARK, fmtMonths, fmtMonth } from '../lib/ui.js';
 import { escapeHtml as esc, debounce } from '../lib/text.js';
 import { queueStats, formatScheduleLabel, DEFAULT_SCHEDULE, normQueueUrl } from '../lib/queue.js';
 
 let S = await getState();
-let job = null, jobA = null, match = null, aiState = 'unsupported', currentTabId = null;
+let job = null, jobA = null, match = null, aiState = 'unsupported', aiEngine = null, currentTabId = null;
 const aiReqCache = new Map();
 
 const isDrawer = new URLSearchParams(location.search).get('drawer') === '1';
@@ -92,20 +92,31 @@ const aiOn = () => aiState === 'available';
 
 /* ---------------- AI status ---------------- */
 async function refreshAI() {
-  aiState = S.settings.useAI ? await aiAvailability() : 'unsupported';
+  if (S.settings.useAI) {
+    aiEngine = await getActiveAIEngine();
+    aiState = aiEngine?.state || 'unsupported';
+  } else {
+    aiEngine = null;
+    aiState = 'unsupported';
+  }
   const pill = $('#aiPill');
+  const isLocal = aiEngine?.provider === 'local' && aiOn();
   pill.className = 'pill' + (aiOn() ? ' on' : aiState === 'downloadable' ? ' dl' : '');
-  $('.t', pill).textContent = !S.settings.useAI ? 'AI off' : aiOn() ? 'AI ready' : aiState === 'downloadable' ? 'Enable AI' : aiState === 'downloading' ? 'Downloading AI…' : 'No AI';
-  pill.title = AI_LABEL[aiState] || '';
+  $('.t', pill).textContent = !S.settings.useAI ? 'AI off' : isLocal ? (aiEngine.label || 'Local AI') : aiOn() ? 'AI ready' : aiState === 'downloadable' ? 'Enable AI' : aiState === 'downloading' ? 'Downloading AI…' : 'No AI';
+  pill.title = isLocal ? `Local AI ready: ${aiEngine.model} (${aiEngine.baseUrl})` : (AI_LABEL[aiState] || '');
   $('#aiSetup').textContent = aiSetupHelp();
   const canAI = aiOn() || aiState === 'downloadable';
   $('#aiRow').hidden = !canAI;
   $('#aiInsightsBtn').lastChild.textContent = aiOn() ? ' Generate AI insights' : ' Enable AI to get insights';
   $('#clAiBtn').hidden = $('#qBtn').hidden = !aiOn();
+  updateSmartStepBtn();
   if (match) runBrief().finally(runAIRequirements);
 }
 function aiSetupHelp() {
   if (!S.settings.useAI) return 'Off. Matching is rule-based and works fully without AI.';
+  if (aiEngine?.provider === 'local' && aiOn()) {
+    return `Local AI active: ${aiEngine.model} at ${aiEngine.baseUrl}. 100% private on your machine — powers tailoring, insights, cover letters, inline drafts, and Smart Fill & Next.`;
+  }
   if (aiOn()) return 'Chrome’s built-in AI (Gemini Nano) is ready: insights, resume parsing, job summaries, rewrites, proofreading and cover letters. It runs on this device and is free.';
   if (aiState === 'downloadable' || aiState === 'downloading') return 'Click “Enable AI” at the top to let Chrome download its built-in model (Gemini Nano, about 4 GB, once; needs 22 GB free disk). Nothing downloads until you confirm.';
   return 'Chrome’s built-in AI isn’t available here (desktop Chrome 138+ with enough memory). Everything else works without it.';
@@ -762,6 +773,22 @@ $('#jrNextBtn').addEventListener('click', async () => {
   setTimeout(refreshForm, 1200);
 });
 
+function updateSmartStepBtn() {
+  const btn = $('#smartStepBtn');
+  if (!btn) return;
+  const show = !!(formScan && formScan.kind !== 'none' && aiOn());
+  btn.hidden = !show;
+  if (btn.dataset.busy) return;
+  const label = (aiEngine?.provider === 'local' && aiEngine.label)
+    ? `Smart Fill & Next (${aiEngine.label})`
+    : 'Smart Fill & Next (AI)';
+  if (btn.lastChild && btn.lastChild.nodeType === Node.TEXT_NODE) {
+    btn.lastChild.textContent = ' ' + label;
+  } else {
+    btn.textContent = label;
+  }
+}
+
 function renderForm() {
   const f = formScan || { kind: 'none', actions: [], fields: [] };
   const [title, hint, btn] = KIND[f.kind] || KIND.none;
@@ -789,6 +816,7 @@ function renderForm() {
   const selCount = fields.filter(fld => afSelected.get(fld.id) ?? fld.checked).length;
   b.lastChild.textContent = ' ' + (offerSignup ? 'Create account & autofill' : f.kind === 'application' && fields.length ? `Autofill ${selCount} field${selCount === 1 ? '' : 's'}` : btn);
   b.disabled = !offerSignup && (f.kind === 'none' || (fields.length > 0 && selCount === 0));
+  updateSmartStepBtn();
   const acts = f.actions || [];
   $('#pageActionsWrap').hidden = !acts.length;
   $('#pageActions').innerHTML = acts.slice(0, 6).map((a, i) => `<button class="btn small ${a.primary && i === acts.findIndex(x => x.primary) ? 'primary' : ''}" data-key="${esc(a.key)}" data-frame="${a.frameId}">${esc(a.label)}</button>`).join('');
@@ -913,6 +941,54 @@ async function runPanelAutofill(isAuto = false) {
   refreshForm();
 }
 $('#autofillBtn').addEventListener('click', () => runPanelAutofill(false));
+$('#smartStepBtn')?.addEventListener('click', async () => {
+  if (afFilling) return;
+  const t = await activeTab();
+  if (!t || !/^https?:/.test(t.url || '')) return toast('Open an application form first');
+  afFilling = true;
+  const btn = $('#smartStepBtn');
+  const note = $('#autofillStatus');
+  busy(btn, true, 'Smart filling…');
+  let didAdvance = false;
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'smart-step', tabId: t.id });
+    if (!r || r.ok === false || r.error) throw new Error(r?.error || 'Smart Fill failed');
+    const filledCount = r.filled ?? r.fill?.filled ?? 0;
+    const aiMappedCount = r.aiMapped ?? r.aiFilled ?? r.aiCount ?? 0;
+    const attached = r.attached ?? r.fill?.attached ?? 0;
+    const fieldsList = r.fields || r.fill?.fields || [];
+    for (const rf of fieldsList) {
+      if (rf.id) afStatus.set(rf.id, rf.status || 'filled');
+    }
+    const bits = [];
+    if (filledCount) bits.push(`${filledCount} field${filledCount === 1 ? '' : 's'} filled`);
+    if (aiMappedCount) bits.push(`${aiMappedCount} AI-mapped`);
+    if (attached) bits.push('resume attached');
+    let html = esc(bits.length ? bits.join(' · ') : (r.message || 'Checked page fields')) + '.';
+    if (r.advanced) {
+      didAdvance = true;
+      const actLabel = r.clickedLabel || r.nextAction?.label || r.actionLabel || 'Next';
+      html += ` Advanced via <b style="color:inherit">${esc(actLabel)}</b>.`;
+    } else if (r.pausedAtSubmit || r.isSubmit || r.submitAction) {
+      const subLabel = r.submitLabel || r.submitAction?.label || 'Submit';
+      html += ` <b>Paused at final ${esc(subLabel)} — review and submit when ready.</b>`;
+    } else if (r.terms) {
+      html += ' <b>Tick the terms/consent checkbox on the page yourself.</b>';
+    }
+    note.innerHTML = html;
+    note.hidden = false;
+  } catch (e) {
+    note.textContent = e.message || 'Smart Fill failed';
+    note.hidden = false;
+  } finally {
+    busy(btn, false);
+    afFilling = false;
+    updateSmartStepBtn();
+    renderFieldChecklist();
+    if (didAdvance) setTimeout(refreshForm, 1200);
+    else refreshForm();
+  }
+});
 $('#pageActions').addEventListener('click', async e => {
   const b = e.target.closest('button[data-key]'); if (!b || !formScan?.tabId) return;
   afAutoActive = !!$('#afAutoNext')?.checked;
@@ -1410,6 +1486,72 @@ $('#setPos').addEventListener('change', e => { S.settings.widgetPos = e.target.v
 $('#setTheme').addEventListener('change', e => { S.settings.theme = e.target.value; save({ settings: S.settings }); });
 $('#setNameFmt').addEventListener('change', e => { S.settings.resumeNameFmt = e.target.value; save({ settings: S.settings }); refreshForm(); });
 $('#setAI').addEventListener('change', e => { S.settings.useAI = e.target.checked; save({ settings: S.settings }); refreshAI(); });
+function renderLocalAISettings() {
+  const provider = S.settings.aiProvider || 'auto';
+  const local = S.settings.localAI = { ...DEFAULT_LOCAL_AI, ...(S.settings.localAI || {}) };
+  $('#aiProvider').value = provider;
+  $('#localAiBox').hidden = provider === 'chrome';
+  $('#localAiUrl').value = local.baseUrl || DEFAULT_LOCAL_AI.baseUrl;
+  $('#localAiModel').value = local.model || '';
+}
+$('#aiProvider').addEventListener('change', async e => {
+  S.settings.aiProvider = e.target.value;
+  $('#localAiBox').hidden = S.settings.aiProvider === 'chrome';
+  await save({ settings: S.settings });
+  await refreshAI();
+});
+const saveLocalAI = debounce(async () => {
+  S.settings.localAI = {
+    ...DEFAULT_LOCAL_AI,
+    ...(S.settings.localAI || {}),
+    baseUrl: $('#localAiUrl').value.trim() || DEFAULT_LOCAL_AI.baseUrl,
+    model: $('#localAiModel').value.trim(),
+  };
+  await save({ settings: S.settings });
+  await refreshAI();
+}, 400);
+$('#localAiUrl').addEventListener('change', saveLocalAI);
+$('#localAiModel').addEventListener('change', saveLocalAI);
+$('#localAiDetectBtn').addEventListener('click', async () => {
+  const btn = $('#localAiDetectBtn');
+  const status = $('#localAiStatus');
+  busy(btn, true, 'Detecting…');
+  status.textContent = 'Checking local servers…';
+  try {
+    const r = await chrome.runtime.sendMessage({
+      type: 'local-ai-probe',
+      baseUrl: $('#localAiUrl').value.trim(),
+      autoDiscover: true,
+    });
+    if (r?.ok) {
+      const baseUrl = r.baseUrl || $('#localAiUrl').value.trim() || DEFAULT_LOCAL_AI.baseUrl;
+      const models = (Array.isArray(r.models) ? r.models : []).map(m => typeof m === 'string' ? m : (m?.id || '')).filter(Boolean);
+      $('#localAiUrl').value = baseUrl;
+      $('#localAiModels').innerHTML = models.map(m => `<option value="${esc(m)}">`).join('');
+      const curModel = $('#localAiModel').value.trim();
+      if (r.activeModel && (!curModel || (models.length && !models.includes(curModel)))) {
+        $('#localAiModel').value = r.activeModel;
+      }
+      S.settings.localAI = {
+        ...DEFAULT_LOCAL_AI,
+        ...(S.settings.localAI || {}),
+        baseUrl,
+        model: $('#localAiModel').value.trim() || r.activeModel || '',
+      };
+      await save({ settings: S.settings });
+      const active = r.activeModel || S.settings.localAI.model || 'Local model';
+      status.textContent = `✓ Connected · ${active}`;
+      await refreshAI();
+      toast('Connected to ' + active);
+    } else {
+      status.textContent = 'No local server found on 8080 / 1234 / 11434. Start mlx_lm.server, LM Studio, or Ollama and click Detect.';
+    }
+  } catch {
+    status.textContent = 'No local server found on 8080 / 1234 / 11434. Start mlx_lm.server, LM Studio, or Ollama and click Detect.';
+  } finally {
+    busy(btn, false);
+  }
+});
 $('#wipe').addEventListener('click', async () => {
   if (!confirm('Delete your resume, profile, history and tailored resumes from this browser?')) return;
   await chrome.storage.local.clear(); location.reload();
@@ -1582,6 +1724,7 @@ $('#setPos').value = S.settings.widgetPos || 'br';
 $('#setTheme').value = S.settings.theme || 'system';
 $('#setNameFmt').value = S.settings.resumeNameFmt || 'name_role';
 $('#setAI').checked = S.settings.useAI;
+renderLocalAISettings();
 renderHistory();
 refreshQueue();
 await refreshAI();

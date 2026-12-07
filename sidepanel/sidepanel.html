@@ -196,6 +196,7 @@
         <div id="afFields" class="af-list"></div>
       </div>
       <button id="autofillBtn" class="btn primary block" data-icon-l="bolt">Autofill this page</button>
+      <button id="smartStepBtn" class="btn ai block" style="margin-top:6px" data-icon-l="spark" hidden>Smart Fill &amp; Next (AI)</button>
       <button id="jrNextBtn" class="btn block jr-cta" hidden></button>
       <div id="autofillStatus" class="fill-note" hidden></div>
       <div id="pageActionsWrap" hidden>
@@ -380,6 +381,12 @@
       <label class="toggle"><span>Resume filename</span>
         <select id="setNameFmt"><option value="name_role">Name + Role</option><option value="name">Name only</option><option value="name_company">Name + Company</option><option value="name_jobid">Name + Job ID</option></select></label>
       <label class="toggle"><span>Use AI features (Chrome built-in, free)</span><input type="checkbox" id="setAI"></label>
+      <label class="toggle"><span>AI engine</span><select id="aiProvider"><option value="auto">Auto (Local MLX/Ollama → Chrome Nano)</option><option value="local">Local LLM (Apple MLX / LM Studio / Ollama)</option><option value="chrome">Chrome built-in AI (Nano)</option></select></label>
+      <div id="localAiBox" class="local-ai-box">
+        <div class="local-ai-row"><input type="url" id="localAiUrl" placeholder="http://127.0.0.1:8080/v1" title="OpenAI-compatible local server URL"><button type="button" class="btn small" id="localAiDetectBtn">Detect</button></div>
+        <input type="text" id="localAiModel" list="localAiModels" placeholder="Auto-detect model (e.g. mlx-community/gemma-4-12B-it-4bit)"><datalist id="localAiModels"></datalist>
+        <div id="localAiStatus" class="muted small"></div>
+      </div>
       <p id="aiSetup" class="muted small" style="margin:8px 0 0"></p>
       <details class="req-box" id="aiReqBox">
         <summary>Device requirements for AI</summary>

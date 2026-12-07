@@ -3,7 +3,7 @@ import { analyzeJob, matchJob, scoreJobCard, pickBestResume, allResumes, effecti
 import { parseResumeModel, modelToText, modelSections, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, missingFromResume, addEntry, dedupeModel } from './lib/resume-model.js';
 import { modelToDocx, letterToDocx } from './lib/docx.js';
 import { templateLetter, defaultLetterMeta, relevantEntries } from './lib/letter.js';
-import { aiAvailability, aiCoverLetter, aiShortAnswer, ask, downloadModel } from './lib/ai.js';
+import { aiAvailability, aiCoverLetter, aiShortAnswer, ask, downloadModel, getActiveAIEngine, probeLocalAI, clearLocalAICache, aiMapFormFields } from './lib/ai.js';
 import { sanitizeCompany } from './lib/ai-guide.js';
 import { scanForm, autofillPage, clickAction, scrollToField, fillCoverLetter, generatePassword } from './lib/autofill.js';
 import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from './lib/screening.js';
@@ -113,6 +113,7 @@ async function data() {
 chrome.storage.onChanged.addListener((ch, area) => {
   if (area === 'local') {
     cache = null;
+    if (ch.settings) clearLocalAICache();
     if (ch.settings?.newValue?.panelMode) panelMode = ch.settings.newValue.panelMode;
   }
 });
@@ -456,7 +457,7 @@ async function autofillTab(tabId, opts = {}) {
   const resolved = await resolveResumeForTab(tabId, resume, tailored, currentJob, settings, true, resumes, baseProfile, profileData);
   const file = resolved.dataURL ? { dataURL: resolved.dataURL, name: resolved.name } : null;
 
-  // Collect deterministic screening answers (already enriched in scanTab) + optional on-device AI answers for open-ended questions.
+  // Collect deterministic screening answers (already enriched in scanTab) + optional on-device AI answers.
   const selectedSet = Array.isArray(opts.selectedIds) ? new Set(opts.selectedIds) : null;
   const customAnswers = {};
   for (const f of (scan.fields || [])) {
@@ -464,28 +465,57 @@ async function autofillTab(tabId, opts = {}) {
       customAnswers[f.id] = f.proposedValue;
     }
   }
-  const openQuestions = (scan.fields || []).filter(f =>
-    f.status === 'missing' && f.id && !customAnswers[f.id] && (!selectedSet || selectedSet.has(f.id)) && shouldAskAI(f.label)
-  ).slice(0, 3);
-  if (openQuestions.length && resume?.text && settings?.useAI !== false) {
+  let aiMapped = 0;
+  const unmatchedFields = (scan.fields || []).filter(f =>
+    f.status === 'missing' && f.id && !customAnswers[f.id] && (!selectedSet || selectedSet.has(f.id)) && f.controlType !== 'file'
+  );
+  if (opts.smartAI && unmatchedFields.length) {
     try {
       const avail = await aiAvailability();
       if (avail === 'available') {
         const targetJob = await resolveTargetJob(tabId, currentJob);
         const jobA = targetJob?.description ? analyzeJob(targetJob) : null;
         const tailoredModel = targetJob?.url ? tailored[targetJob.url] : null;
-        const rText = tailoredModel ? modelToText(tailoredModel) : resume.text;
-        for (const q of openQuestions) {
-          const ac = new AbortController();
-          const tmr = setTimeout(() => ac.abort(), 6500);
-          try {
-            const ans = (await aiShortAnswer({ jobA, resumeText: rText, question: q.label, profile }, { signal: ac.signal })).trim();
-            if (ans) customAnswers[q.id] = ans;
-          } catch {}
-          clearTimeout(tmr);
-        }
+        const rText = tailoredModel ? modelToText(tailoredModel) : (resume?.text || '');
+        const ac = new AbortController();
+        const tmr = setTimeout(() => ac.abort(), 12000);
+        try {
+          const mapped = await aiMapFormFields({ jobA, resumeText: rText, profile, fields: unmatchedFields }, { signal: ac.signal });
+          if (mapped && typeof mapped === 'object') {
+            for (const [id, value] of Object.entries(mapped)) {
+              const val = value != null ? String(value).trim() : '';
+              if (id && val && !customAnswers[id]) {
+                customAnswers[id] = val;
+                aiMapped++;
+              }
+            }
+          }
+        } catch {}
+        clearTimeout(tmr);
       }
     } catch {}
+  } else if (!opts.smartAI) {
+    const openQuestions = unmatchedFields.filter(f => shouldAskAI(f.label)).slice(0, 3);
+    if (openQuestions.length && resume?.text && settings?.useAI !== false) {
+      try {
+        const avail = await aiAvailability();
+        if (avail === 'available') {
+          const targetJob = await resolveTargetJob(tabId, currentJob);
+          const jobA = targetJob?.description ? analyzeJob(targetJob) : null;
+          const tailoredModel = targetJob?.url ? tailored[targetJob.url] : null;
+          const rText = tailoredModel ? modelToText(tailoredModel) : resume.text;
+          for (const q of openQuestions) {
+            const ac = new AbortController();
+            const tmr = setTimeout(() => ac.abort(), 6500);
+            try {
+              const ans = (await aiShortAnswer({ jobA, resumeText: rText, question: q.label, profile }, { signal: ac.signal })).trim();
+              if (ans) customAnswers[q.id] = ans;
+            } catch {}
+            clearTimeout(tmr);
+          }
+        }
+      } catch {}
+    }
   }
 
   const fillOpts = {
@@ -506,7 +536,35 @@ async function autofillTab(tabId, opts = {}) {
     fields: a.fields.concat((r.result?.fields || []).map(f => ({ ...f, frameId: r.frameId }))),
   }), { filled: 0, attached: 0, passwordFilled: 0, terms: 0, fields: [] });
   const steps = await getTabSteps(tabId);
-  return { ...t, steps, stepName: scan.stepName, tailoredAttached: !!(t.attached && resolved.tailored), resumeName: resolved.name, kind: scan.kind, host: scan.host, generated, usedSaved: scan.kind === 'signin' && !!password, noEmail: !profile.email, actions: scan.actions };
+  return { ...t, aiMapped, steps, stepName: scan.stepName, tailoredAttached: !!(t.attached && resolved.tailored), resumeName: resolved.name, kind: scan.kind, host: scan.host, generated, usedSaved: scan.kind === 'signin' && !!password, noEmail: !profile.email, actions: scan.actions };
+}
+
+const SMART_NEXT_RE = /^(next|continue|save\s*(&|and)\s*continue|save\s*(&|and)\s*next|proceed|review(\s+application)?)$/i;
+const SMART_SUBMIT_RE = /\b(submit|send\s+application|confirm\s+and\s+submit|apply\s+now|complete\s+application)\b/i;
+
+async function smartStepForTab(tabId) {
+  const fill = await autofillTab(tabId, { agreeTerms: true, smartAI: true });
+  const actions = fill.actions || [];
+  const nextBtn = actions.find(a => {
+    const lbl = String(a?.label || '').trim();
+    return lbl && SMART_NEXT_RE.test(lbl) && !SMART_SUBMIT_RE.test(lbl);
+  });
+  if (nextBtn) {
+    const r = await chrome.scripting.executeScript({
+      target: { tabId, frameIds: [nextBtn.frameId ?? 0] },
+      func: clickAction,
+      args: [nextBtn.key],
+    }).catch(() => []);
+    if (r?.[0]?.result) {
+      await recordTabStep(tabId, 'Smart step: ' + nextBtn.label);
+      return { ok: true, ...fill, advanced: true, nextLabel: nextBtn.label };
+    }
+  }
+  const submitBtn = actions.find(a => SMART_SUBMIT_RE.test(String(a?.label || '').trim()));
+  if (submitBtn) {
+    return { ok: true, ...fill, advanced: false, readyToSubmit: true, submitLabel: submitBtn.label };
+  }
+  return { ok: true, ...fill, advanced: false, readyToSubmit: false };
 }
 
 async function inlineDraftAnswerForTab(tabId, { question = '', currentText = '', mode = 'default' } = {}) {
@@ -603,6 +661,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg?.type === 'ai-proxy') {
     (async () => {
       if (msg.op === 'availability') return reply({ ok: true, state: await aiAvailability() });
+      if (msg.op === 'engine') return reply({ ok: true, engine: await getActiveAIEngine() });
+      if (msg.op === 'probe') return reply(await probeLocalAI(msg.baseUrl || '', { autoDiscover: !!msg.autoDiscover }));
       if (msg.op === 'ask') {
         const text = await ask(msg.system || '', msg.prompt || '', { schema: msg.schema, fill: msg.fill });
         return reply({ ok: true, text });
@@ -612,6 +672,14 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         return reply({ ok: true });
       }
       reply({ ok: false, error: 'Unknown AI op' });
+    })().catch(e => reply({ ok: false, error: e?.message || String(e) }));
+    return true;
+  }
+  if (msg?.type === 'local-ai-probe') {
+    (async () => {
+      clearLocalAICache();
+      const res = await probeLocalAI(msg.baseUrl || '', { autoDiscover: !!msg.autoDiscover });
+      reply(res);
     })().catch(e => reply({ ok: false, error: e?.message || String(e) }));
     return true;
   }
@@ -637,7 +705,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     })().catch(() => reply({ saved: false }));
     return true;
   }
-  if (msg?.type === 'autofill' && formTab != null) { autofillTab(formTab, { selectedIds: msg.selectedIds, overwrite: msg.overwrite, agreeTerms: msg.agreeTerms }).then(reply, e => reply({ error: e.message })); return true; }
+  if (msg?.type === 'autofill' && formTab != null) { autofillTab(formTab, { selectedIds: msg.selectedIds, overwrite: msg.overwrite, agreeTerms: msg.agreeTerms, smartAI: !!msg.smartAI }).then(reply, e => reply({ error: e.message })); return true; }
+  if (msg?.type === 'smart-step' && formTab != null) { smartStepForTab(formTab).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'quick-tailor' && formTab != null) { quickTailorForTab(formTab).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'cover-letter-fill' && formTab != null) { coverLetterForTab(formTab, { userPrompt: msg.userPrompt || '' }).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'inline-draft-answer' && formTab != null) {

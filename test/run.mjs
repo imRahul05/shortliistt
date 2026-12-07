@@ -6,6 +6,7 @@ import { cleanResumeText, stripIconGlyphs } from '../lib/resume-parser.js';
 import { sanitizeCompany, fillValues } from '../lib/ai-guide.js';
 import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from '../lib/screening.js';
 import { normQueueUrl, enqueueJobs, updateQueueItem, removeQueueItem, nextQueuedItem, queueStats, isScheduleDue, formatScheduleLabel, localDayKey } from '../lib/queue.js';
+import { shortModelName, DEFAULT_LOCAL_URLS } from '../lib/ai.js';
 import { md } from '../lib/ui.js';
 const text = cleanResumeText(RESUME);
 const model = parseResumeModel(text);
@@ -166,5 +167,10 @@ assert.equal(isScheduleDue(sched, tueMorning), false);
 assert.equal(isScheduleDue({ ...sched, lastNotifiedDay: localDayKey(monMorning) }, monMorning), false);
 assert.equal(formatScheduleLabel(sched), 'Mon at 9:00 AM');
 assert.equal(formatScheduleLabel({ enabled: true, days: [1, 2, 3, 4, 5], hour: 18, minute: 30 }), 'Weekdays at 6:30 PM');
+
+// Local MLX / Gemma 4 12B helper assertions (PR #25)
+assert.equal(DEFAULT_LOCAL_URLS[0], 'http://127.0.0.1:8080/v1');
+assert.equal(shortModelName('mlx-community/gemma-4-12B-it-4bit'), 'Gemma 4 12B');
+assert.equal(shortModelName('llama3.2:latest'), 'Llama3.2');
 
 console.log('ALL ASSERTIONS PASSED');
