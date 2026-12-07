@@ -101,9 +101,20 @@ async function refreshAI() {
   }
   const pill = $('#aiPill');
   const isLocal = aiEngine?.provider === 'local' && aiOn();
-  pill.className = 'pill' + (aiOn() ? ' on' : aiState === 'downloadable' ? ' dl' : '');
-  $('.t', pill).textContent = !S.settings.useAI ? 'AI off' : isLocal ? (aiEngine.label || 'Local AI') : aiOn() ? 'AI ready' : aiState === 'downloadable' ? 'Enable AI' : aiState === 'downloading' ? 'Downloading AI…' : 'No AI';
-  pill.title = isLocal ? `Local AI ready: ${aiEngine.model} (${aiEngine.baseUrl})` : (AI_LABEL[aiState] || '');
+  const hasCua = !!aiEngine?.cua?.available;
+  if (hasCua && aiEngine.provider === 'chrome' && aiOn()) {
+    pill.className = 'pill on';
+    $('.t', pill).textContent = `Nano + ${aiEngine.cua.label || 'Vision'}`;
+    pill.title = `Chrome Gemini Nano (text) + ${aiEngine.cua.model} (Visual Computer-Use at ${aiEngine.cua.baseUrl})`;
+  } else if (hasCua && aiEngine.provider !== 'local' && !aiOn()) {
+    pill.className = 'pill on';
+    $('.t', pill).textContent = aiEngine.cua.label || 'Vision';
+    pill.title = `Local Visual Computer-Use ready: ${aiEngine.cua.model} (${aiEngine.cua.baseUrl})`;
+  } else {
+    pill.className = 'pill' + (aiOn() ? ' on' : aiState === 'downloadable' ? ' dl' : '');
+    $('.t', pill).textContent = !S.settings.useAI ? 'AI off' : isLocal ? (aiEngine.label || 'Local AI') : aiOn() ? 'AI ready' : aiState === 'downloadable' ? 'Enable AI' : aiState === 'downloading' ? 'Downloading AI…' : 'No AI';
+    pill.title = isLocal ? `Local AI ready: ${aiEngine.model} (${aiEngine.baseUrl})` : (AI_LABEL[aiState] || '');
+  }
   $('#aiSetup').textContent = aiSetupHelp();
   const canAI = aiOn() || aiState === 'downloadable';
   $('#aiRow').hidden = !canAI;
@@ -117,7 +128,19 @@ function aiSetupHelp() {
   if (aiEngine?.provider === 'local' && aiOn()) {
     return `Local AI active: ${aiEngine.model} at ${aiEngine.baseUrl}. 100% private on your machine — powers tailoring, insights, cover letters, inline drafts, and Smart Fill & Next.`;
   }
-  if (aiOn()) return 'Chrome’s built-in AI (Gemini Nano) is ready: insights, resume parsing, job summaries, rewrites, proofreading and cover letters. It runs on this device and is free.';
+  if (aiOn()) {
+    if (aiEngine?.cua?.available) {
+      return `Chrome Gemini Nano handles text & writing; ${aiEngine.cua.model} at ${aiEngine.cua.baseUrl} powers Visual Step Computer-Use.`;
+    }
+    return 'Chrome’s built-in AI (Gemini Nano) is ready: insights, resume parsing, job summaries, rewrites, proofreading and cover letters. It runs on this device and is free.';
+  }
+  if (aiEngine?.cua?.available) {
+    const cuaNote = `Local Visual Computer-Use active: ${aiEngine.cua.model} at ${aiEngine.cua.baseUrl} powers Visual Step.`;
+    if (aiState === 'downloadable' || aiState === 'downloading') {
+      return `${cuaNote} Click “Enable AI” at the top to also download Chrome’s built-in Gemini Nano for text & writing.`;
+    }
+    return `${cuaNote} Matching, tailoring and autofill also work without Chrome’s built-in AI.`;
+  }
   if (aiState === 'downloadable' || aiState === 'downloading') return 'Click “Enable AI” at the top to let Chrome download its built-in model (Gemini Nano, about 4 GB, once; needs 22 GB free disk). Nothing downloads until you confirm.';
   return 'Chrome’s built-in AI isn’t available here (desktop Chrome 138+ with enough memory). Everything else works without it.';
 }
@@ -775,17 +798,31 @@ $('#jrNextBtn').addEventListener('click', async () => {
 
 function updateSmartStepBtn() {
   const btn = $('#smartStepBtn');
-  if (!btn) return;
-  const show = !!(formScan && formScan.kind !== 'none' && aiOn());
-  btn.hidden = !show;
-  if (btn.dataset.busy) return;
-  const label = (aiEngine?.provider === 'local' && aiEngine.label)
-    ? `Smart Fill & Next (${aiEngine.label})`
-    : 'Smart Fill & Next (AI)';
-  if (btn.lastChild && btn.lastChild.nodeType === Node.TEXT_NODE) {
-    btn.lastChild.textContent = ' ' + label;
-  } else {
-    btn.textContent = label;
+  if (btn) {
+    const show = !!(formScan && formScan.kind !== 'none' && aiOn());
+    btn.hidden = !show;
+    if (!btn.dataset.busy) {
+      const label = (aiEngine?.provider === 'local' && aiEngine.label)
+        ? `Smart Fill & Next (${aiEngine.label})`
+        : 'Smart Fill & Next (AI)';
+      if (btn.lastChild && btn.lastChild.nodeType === Node.TEXT_NODE) {
+        btn.lastChild.textContent = ' ' + label;
+      } else {
+        btn.textContent = label;
+      }
+    }
+  }
+  const vbtn = $('#visualStepBtn');
+  if (vbtn) {
+    vbtn.hidden = !aiEngine?.cua?.available;
+    if (!vbtn.dataset.busy) {
+      const vLabel = `Visual Step (${aiEngine?.cua?.label || 'Vision'})`;
+      if (vbtn.lastChild && vbtn.lastChild.nodeType === Node.TEXT_NODE) {
+        vbtn.lastChild.textContent = ' ' + vLabel;
+      } else {
+        vbtn.textContent = vLabel;
+      }
+    }
   }
 }
 
@@ -987,6 +1024,43 @@ $('#smartStepBtn')?.addEventListener('click', async () => {
     renderFieldChecklist();
     if (didAdvance) setTimeout(refreshForm, 1200);
     else refreshForm();
+  }
+});
+let visualHistory = [], visualHistoryUrl = '';
+$('#visualStepBtn')?.addEventListener('click', async () => {
+  if (afFilling) return;
+  const t = await activeTab();
+  if (!t || !/^https?:/.test(t.url || '')) return toast('Open a job portal page first');
+  if (t.url !== visualHistoryUrl) {
+    visualHistory = [];
+    visualHistoryUrl = t.url || '';
+  }
+  afFilling = true;
+  const btn = $('#visualStepBtn');
+  const note = $('#autofillStatus');
+  busy(btn, true, 'Looking at page…');
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'visual-step', tabId: t.id, history: visualHistory.slice(-6) });
+    if (!r || r.ok === false || r.error) throw new Error(r?.error || 'Visual Step failed');
+    note.hidden = false;
+    if (r.pausedForSubmit || r.action === 'pause_for_user') {
+      note.textContent = `⏸ ${r.reason || 'Paused for your review.'}`;
+    } else if (r.action === 'done') {
+      note.textContent = `✓ ${r.reason || 'Visual step completed.'}`;
+    } else {
+      note.textContent = `👁 ${r.action}${r.target ? ` “${r.target}”` : ''}${r.thought ? ` — ${r.thought.slice(0, 110)}` : ''}`;
+      const summary = `${r.action}${r.target ? ` "${r.target}"` : ''}${r.value ? ` = "${String(r.value).slice(0, 40)}"` : ''}`;
+      visualHistory.push(summary);
+      if (visualHistory.length > 12) visualHistory = visualHistory.slice(-12);
+      setTimeout(() => refreshForm(), 700);
+    }
+  } catch (e) {
+    note.textContent = e.message || 'Visual Step failed';
+    note.hidden = false;
+  } finally {
+    busy(btn, false);
+    afFilling = false;
+    updateSmartStepBtn();
   }
 });
 $('#pageActions').addEventListener('click', async e => {

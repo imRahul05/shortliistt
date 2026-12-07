@@ -3,9 +3,9 @@ import { analyzeJob, matchJob, scoreJobCard, pickBestResume, allResumes, effecti
 import { parseResumeModel, modelToText, modelSections, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, missingFromResume, addEntry, dedupeModel } from './lib/resume-model.js';
 import { modelToDocx, letterToDocx } from './lib/docx.js';
 import { templateLetter, defaultLetterMeta, relevantEntries } from './lib/letter.js';
-import { aiAvailability, aiCoverLetter, aiShortAnswer, ask, downloadModel, getActiveAIEngine, probeLocalAI, clearLocalAICache, aiMapFormFields } from './lib/ai.js';
+import { aiAvailability, aiCoverLetter, aiShortAnswer, ask, downloadModel, getActiveAIEngine, probeLocalAI, clearLocalAICache, aiMapFormFields, askVisualStep } from './lib/ai.js';
 import { sanitizeCompany } from './lib/ai-guide.js';
-import { scanForm, autofillPage, clickAction, scrollToField, fillCoverLetter, generatePassword } from './lib/autofill.js';
+import { scanForm, autofillPage, clickAction, scrollToField, fillCoverLetter, generatePassword, executeVisualAction } from './lib/autofill.js';
 import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from './lib/screening.js';
 import { upsertApp, getApps, appKey, dueFollowUps, daysAgo } from './lib/tracker.js';
 import { enqueueJobs, updateQueueItem, removeQueueItem, nextQueuedItem, queueStats, isScheduleDue, localDayKey, DEFAULT_SCHEDULE } from './lib/queue.js';
@@ -567,6 +567,82 @@ async function smartStepForTab(tabId) {
   return { ok: true, ...fill, advanced: false, readyToSubmit: false };
 }
 
+async function visualStepForTab(tabId, { goal = '', history = [] } = {}) {
+  const engine = await getActiveAIEngine();
+  let cua = engine?.cua?.available ? engine.cua : null;
+  if (!cua) {
+    const p = await probeLocalAI('', { autoDiscover: true }).catch(() => null);
+    if (p?.ok) cua = { baseUrl: p.baseUrl, model: p.activeModel, label: p.activeModel };
+  }
+  if (!cua) throw new Error('No local vision server (e.g. mlx_vlm.server on 127.0.0.1:8080) detected.');
+
+  const tab = await chrome.tabs.get(tabId);
+  const screenshotDataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 78 });
+  const vpRes = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: () => ({ w: window.innerWidth, h: window.innerHeight }),
+  }).catch(() => []);
+  const viewport = vpRes?.[0]?.result || { w: 1280, h: 800 };
+  const { profile } = await mergedAutofillProfile();
+
+  const ac = new AbortController();
+  const tmr = setTimeout(() => ac.abort(), 25000);
+  let act;
+  try {
+    act = await askVisualStep({
+      screenshotDataUrl,
+      goal: goal || 'Advance this job application form one step (fill visible fields or click Next/Continue). Stop before final Submit.',
+      history,
+      profile,
+      viewport,
+      baseUrl: cua.baseUrl,
+      model: cua.model,
+    }, { signal: ac.signal });
+  } finally {
+    clearTimeout(tmr);
+  }
+
+  if (act.action === 'pause_for_user' || act.action === 'done') {
+    return {
+      ok: true,
+      action: act.action,
+      reason: act.reason || act.thought || 'Paused for your review.',
+      thought: act.thought || '',
+      model: cua.model,
+    };
+  }
+
+  const execRes = (await chrome.scripting.executeScript({
+    target: { tabId, frameIds: [0] },
+    func: executeVisualAction,
+    args: [act],
+  }))?.[0]?.result || {};
+
+  if (execRes.pausedForSubmit) {
+    return {
+      ok: true,
+      action: 'pause_for_user',
+      pausedForSubmit: true,
+      target: execRes.label,
+      reason: `Paused before "${execRes.label}" — review and click Submit yourself.`,
+      thought: act.thought || '',
+      model: cua.model,
+    };
+  }
+  if (execRes.ok) {
+    await recordTabStep(tabId, `Visual: ${act.action} ${execRes.label || ''}`.trim());
+  }
+  return {
+    ok: !!execRes.ok,
+    action: act.action,
+    target: execRes.label || '',
+    text: act.text || '',
+    thought: act.thought || '',
+    error: execRes.error || '',
+    model: cua.model,
+  };
+}
+
 async function inlineDraftAnswerForTab(tabId, { question = '', currentText = '', mode = 'default' } = {}) {
   const { profile, resume, tailored, currentJob, settings } = await mergedAutofillProfile();
   if (!resume?.text) return { ok: false, error: 'Upload your resume in Shortlist → Profile first.' };
@@ -707,6 +783,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   }
   if (msg?.type === 'autofill' && formTab != null) { autofillTab(formTab, { selectedIds: msg.selectedIds, overwrite: msg.overwrite, agreeTerms: msg.agreeTerms, smartAI: !!msg.smartAI }).then(reply, e => reply({ error: e.message })); return true; }
   if (msg?.type === 'smart-step' && formTab != null) { smartStepForTab(formTab).then(reply, e => reply({ ok: false, error: e.message })); return true; }
+  if (msg?.type === 'visual-step' && formTab != null) { visualStepForTab(formTab, { goal: msg.goal || '', history: msg.history || [] }).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'quick-tailor' && formTab != null) { quickTailorForTab(formTab).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'cover-letter-fill' && formTab != null) { coverLetterForTab(formTab, { userPrompt: msg.userPrompt || '' }).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'inline-draft-answer' && formTab != null) {

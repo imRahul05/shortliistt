@@ -6,7 +6,7 @@ import { cleanResumeText, stripIconGlyphs } from '../lib/resume-parser.js';
 import { sanitizeCompany, fillValues } from '../lib/ai-guide.js';
 import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from '../lib/screening.js';
 import { normQueueUrl, enqueueJobs, updateQueueItem, removeQueueItem, nextQueuedItem, queueStats, isScheduleDue, formatScheduleLabel, localDayKey } from '../lib/queue.js';
-import { shortModelName, DEFAULT_LOCAL_URLS } from '../lib/ai.js';
+import { shortModelName, DEFAULT_LOCAL_URLS, isComputerUseModel, parseVisualAction } from '../lib/ai.js';
 import { md } from '../lib/ui.js';
 const text = cleanResumeText(RESUME);
 const model = parseResumeModel(text);
@@ -172,5 +172,20 @@ assert.equal(formatScheduleLabel({ enabled: true, days: [1, 2, 3, 4, 5], hour: 1
 assert.equal(DEFAULT_LOCAL_URLS[0], 'http://127.0.0.1:8080/v1');
 assert.equal(shortModelName('mlx-community/gemma-4-12B-it-4bit'), 'Gemma 4 12B');
 assert.equal(shortModelName('llama3.2:latest'), 'Llama3.2');
+assert.equal(isComputerUseModel('mlx-community/Fara1.5-9B-8bit'), true);
+assert.equal(isComputerUseModel('mlx-community/gemma-4-12B-it-4bit'), false);
+
+const faraClick = parseVisualAction(
+  '<thought>Click the Next button to continue.</thought>\n<tool_call>{"name":"computer_use","arguments":{"action":"left_click","coordinate":[500,800]}}</tool_call>',
+  { w: 1440, h: 900 },
+);
+assert.equal(faraClick.action, 'click');
+assert.deepEqual(faraClick.coordinate, [720, 720]);
+
+const faraSubmitGuard = parseVisualAction(
+  '<thought>Now click Submit application to finish.</thought>\n<tool_call>{"name":"computer_use","arguments":{"action":"left_click","coordinate":[600,850]}}</tool_call>',
+  { w: 1280, h: 800 },
+);
+assert.equal(faraSubmitGuard.action, 'pause_for_user');
 
 console.log('ALL ASSERTIONS PASSED');
