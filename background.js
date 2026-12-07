@@ -32,15 +32,40 @@ chrome.contextMenus?.onClicked.addListener((info, tab) => {
   }
 });
 
-/* ---------------- Side panel lifecycle tracking (strictly per-tab + toggle on icon click) ---------------- */
-const openPanelTabs = new Map(); // tabId -> Set<Port>
+/* ---------------- Panel lifecycle tracking (in-page drawer default, or per-tab Chrome side panel) ---------------- */
+const openPanelTabs = new Map(); // tabId -> Set<Port> (for native Chrome side panel)
+let panelMode = 'drawer';
+chrome.storage.local.get('settings').then(({ settings }) => {
+  if (settings?.panelMode) panelMode = settings.panelMode;
+}).catch(() => {});
 function sendPanelState(tabId, open) {
   if (tabId == null) return;
   chrome.tabs.sendMessage(tabId, { type: 'panel-state', open }, { frameId: 0 }).catch(() => {});
 }
+function openNativeSidePanel(tabId) {
+  chrome.sidePanel.setOptions({ tabId, path: 'sidepanel/sidepanel.html', enabled: true }).catch(() => {});
+  return chrome.sidePanel.open({ tabId });
+}
 chrome.action.onClicked.addListener(tab => {
   if (tab?.id == null) return;
   const tabId = tab.id;
+  if (panelMode === 'drawer') {
+    // Try toggling the in-page slide-over drawer first; fall back to Chrome side panel on restricted pages (chrome://, New Tab, etc.).
+    const isWeb = /^https?:\/\//i.test(tab.url || '');
+    if (!isWeb) {
+      if (openPanelTabs.has(tabId)) {
+        chrome.sidePanel.setOptions({ tabId, enabled: false }).catch(() => {});
+        openPanelTabs.delete(tabId);
+      } else {
+        openNativeSidePanel(tabId).catch(() => {});
+      }
+      return;
+    }
+    chrome.tabs.sendMessage(tabId, { type: 'toggle-panel-drawer' }, { frameId: 0 }).catch(() => {
+      chrome.tabs.create({ url: chrome.runtime.getURL('sidepanel/sidepanel.html') }).catch(() => {});
+    });
+    return;
+  }
   if (openPanelTabs.has(tabId)) {
     // Clicking the extension icon while open cleanly closes the side panel on this tab.
     chrome.sidePanel.setOptions({ tabId, enabled: false }).catch(() => {});
@@ -48,8 +73,7 @@ chrome.action.onClicked.addListener(tab => {
     sendPanelState(tabId, false);
   } else {
     // Enable ONLY for this tab and open synchronously inside the user gesture.
-    chrome.sidePanel.setOptions({ tabId, path: 'sidepanel/sidepanel.html', enabled: true }).catch(() => {});
-    chrome.sidePanel.open({ tabId }).catch(() => {});
+    openNativeSidePanel(tabId).catch(() => {});
   }
 });
 chrome.runtime.onConnect.addListener(port => {
@@ -81,9 +105,15 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 let cache = null;
 async function data() {
   cache ||= await chrome.storage.local.get(['resume', 'resumes', 'profile', 'settings', 'profileData', 'tailored']);
+  if (cache?.settings?.panelMode) panelMode = cache.settings.panelMode;
   return cache;
 }
-chrome.storage.onChanged.addListener((_, area) => { if (area === 'local') cache = null; });
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area === 'local') {
+    cache = null;
+    if (ch.settings?.newValue?.panelMode) panelMode = ch.settings.newValue.panelMode;
+  }
+});
 
 /* ---------------- Application tracker: last job per tab, follow-up reminders ---------------- */
 async function rememberTabJob(tabId, job) {
@@ -567,15 +597,25 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 
   if (msg?.type === 'open-panel-with' && tabId != null) {
     chrome.storage.session.set({ pendingAction: msg.action });
-    chrome.sidePanel.setOptions({ tabId, path: 'sidepanel/sidepanel.html', enabled: true }).catch(() => {});
-    chrome.sidePanel.open({ tabId }).then(() => reply({ ok: true }), e => reply({ ok: false, error: e.message }));
+    if (panelMode === 'drawer' && !msg.native) {
+      chrome.tabs.sendMessage(tabId, { type: 'open-panel-drawer', action: msg.action || '' }, { frameId: 0 })
+        .then(r => reply(r?.ok ? { ok: true, drawer: true } : { ok: false }))
+        .catch(() => reply({ ok: false }));
+      return true;
+    }
+    openNativeSidePanel(tabId).then(() => reply({ ok: true }), e => reply({ ok: false, error: e.message }));
     return true;
   }
 
   if (msg?.type === 'open-panel' && tabId != null) {
+    if (panelMode === 'drawer' && !msg.native) {
+      chrome.tabs.sendMessage(tabId, { type: 'open-panel-drawer' }, { frameId: 0 })
+        .then(r => reply(r?.ok ? { ok: true, drawer: true } : { ok: false }))
+        .catch(() => reply({ ok: false }));
+      return true;
+    }
     // Must be called synchronously inside the user-gesture-triggered message handler.
-    chrome.sidePanel.setOptions({ tabId, path: 'sidepanel/sidepanel.html', enabled: true }).catch(() => {});
-    chrome.sidePanel.open({ tabId }).then(() => reply({ ok: true }), e => reply({ ok: false, error: e.message }));
+    openNativeSidePanel(tabId).then(() => reply({ ok: true }), e => reply({ ok: false, error: e.message }));
     return true;
   }
 

@@ -942,13 +942,109 @@
     studioHost = h;
   }
 
-  // A job detected inside an iframe of this page, manual force-scan, studio drawer, or side panel open/close notifications.
+  /* ---------- In-page Right-Edge Slide-Over Panel Drawer (Jobright-style, no Chrome side panel window) ---------- */
+  let drawerHost = null, drawerEscHandler = null, drawerMsgHandler = null, drawerClosing = false;
+  function isDrawerOpen() { return !!drawerHost && !drawerClosing; }
+  function closePanelDrawer(silent = false) {
+    if (!drawerHost || drawerClosing) return;
+    drawerClosing = true;
+    if (!silent) { try { sessionStorage.removeItem('shortlist-drawer-open'); } catch {} }
+    if (drawerEscHandler) { window.removeEventListener('keydown', drawerEscHandler, true); drawerEscHandler = null; }
+    if (drawerMsgHandler) { window.removeEventListener('message', drawerMsgHandler); drawerMsgHandler = null; }
+    const shell = drawerHost.shadowRoot?.querySelector('.dr');
+    const finish = () => {
+      if (drawerHost) { drawerHost.remove(); drawerHost = null; }
+      drawerClosing = false;
+      host.style.display = '';
+      panelOpen = false;
+      expandedWhileOpen = false;
+      rerenderCurrent();
+    };
+    if (shell) {
+      shell.classList.add('out');
+      setTimeout(finish, 200);
+    } else {
+      finish();
+    }
+  }
+  function openPanelDrawer() {
+    if (isDrawerOpen()) return;
+    if (drawerHost) { drawerHost.remove(); drawerHost = null; drawerClosing = false; }
+    try { sessionStorage.setItem('shortlist-drawer-open', '1'); } catch {}
+    const url = chrome.runtime.getURL('sidepanel/sidepanel.html?drawer=1');
+    const h = document.createElement('shortlist-panel-drawer');
+    h.style.cssText = 'all:initial;position:fixed;top:10px;right:10px;bottom:10px;z-index:2147483646;pointer-events:none;display:block;';
+    if (settings.theme === 'light' || settings.theme === 'dark') h.dataset.theme = settings.theme;
+    const sr = h.attachShadow({ mode: 'open' });
+    sr.innerHTML = `<style>
+      :host{--bg:#fff;--fg:#0a0a0b;--mut:#6b6b74;--line:#e6e6ea;--soft:#f4f4f6}
+      @media (prefers-color-scheme:dark){:host(:not([data-theme=light])){--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25}}
+      :host([data-theme=dark]){--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25}
+      *{box-sizing:border-box;margin:0}
+      .dr{pointer-events:auto;width:min(416px,calc(100vw - 20px));height:100%;background:var(--bg);border:1px solid var(--line);border-radius:16px;box-shadow:-10px 0 38px rgba(0,0,0,.18),0 2px 10px rgba(0,0,0,.08);display:flex;flex-direction:column;overflow:hidden;font:13px/1.4 "Shortlist Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--fg);transform:translateX(0);transition:transform .22s cubic-bezier(.22,1,.36,1),opacity .18s ease;animation:slIn .24s cubic-bezier(.22,1,.36,1)}
+      @keyframes slIn{from{opacity:0;transform:translateX(calc(100% + 24px))}to{opacity:1;transform:translateX(0)}}
+      .dr.out{opacity:0;transform:translateX(calc(100% + 24px))}
+      .bar{height:38px;flex:none;display:flex;align-items:center;gap:8px;padding:0 8px 0 12px;background:var(--bg);border-bottom:1px solid var(--line);user-select:none}
+      .mark{width:18px;height:18px;border-radius:5px;background:var(--fg);display:grid;place-items:center;flex:none}
+      .mark svg{width:11px;height:11px;stroke:var(--bg)}
+      .ttl{font-weight:600;font-size:12.5px;letter-spacing:-.01em;flex:1}
+      .btn{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border-radius:6px;font-size:11px;font-weight:500;color:var(--mut);background:var(--soft);border:1px solid var(--line);transition:color .15s,opacity .15s}
+      .btn:hover{color:var(--fg)}
+      .x{all:unset;cursor:pointer;width:26px;height:26px;display:grid;place-items:center;border-radius:6px;color:var(--mut);transition:background .15s,color .15s}
+      .x:hover{background:var(--soft);color:var(--fg)}
+      .x svg{width:14px;height:14px}
+      iframe{width:100%;flex:1;border:0;display:block;background:var(--bg)}
+      @media (prefers-reduced-motion:reduce){.dr{animation:none!important;transition:none!important}}
+    </style>
+    <div class="dr" role="complementary" aria-label="Shortlist panel">
+      <div class="bar">
+        <span class="mark">${ICON.mark}</span>
+        <span class="ttl">Shortlist</span>
+        <button class="btn" id="dockNative" title="Open in Chrome Side Panel instead">↗ Side panel</button>
+        <button class="x" id="close" title="Close (Esc)">${ICON.x}</button>
+      </div>
+      <iframe id="panelFrame" src="${esc(url)}" allow="clipboard-read; clipboard-write"></iframe>
+    </div>`;
+    const iframe = sr.getElementById('panelFrame');
+    sr.getElementById('close').addEventListener('click', () => closePanelDrawer());
+    sr.getElementById('dockNative').addEventListener('click', () => {
+      closePanelDrawer();
+      send({ type: 'open-panel', native: true });
+    });
+    drawerMsgHandler = e => {
+      if (e.source !== iframe.contentWindow || !e.data) return;
+      if (e.data.type === 'shortlist-close-drawer') closePanelDrawer();
+    };
+    window.addEventListener('message', drawerMsgHandler);
+    drawerEscHandler = e => {
+      if (e.key === 'Escape' && !studioHost) closePanelDrawer();
+    };
+    window.addEventListener('keydown', drawerEscHandler, true);
+    document.documentElement.appendChild(h);
+    drawerHost = h;
+    panelOpen = true;
+    host.style.display = 'none';
+  }
+  function togglePanelDrawer() {
+    if (isDrawerOpen()) closePanelDrawer();
+    else openPanelDrawer();
+  }
+  // Keep drawer seamlessly open across same-origin multi-step ATS redirects.
+  try {
+    if (sessionStorage.getItem('shortlist-drawer-open') === '1') {
+      setTimeout(() => { if (alive && settings.panelMode !== 'sidepanel') openPanelDrawer(); }, 250);
+    }
+  } catch {}
+
+  // A job detected inside an iframe of this page, manual force-scan, studio drawer, in-page panel drawer, or side panel notifications.
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (!alive) return;
+    if (msg?.type === 'toggle-panel-drawer') { togglePanelDrawer(); reply?.({ ok: true, open: isDrawerOpen() }); return; }
+    if (msg?.type === 'open-panel-drawer') { openPanelDrawer(); reply?.({ ok: true, open: true }); return; }
     if (msg?.type === 'open-studio-overlay') { openStudioOverlay(msg.hash || ''); reply?.({ ok: true }); return; }
     if (msg?.type === 'force-scan-form') { runForm(true); return; }
     if (msg?.type === 'panel-state') {
-      const next = !!msg.open;
+      const next = !!msg.open || isDrawerOpen();
       if (next !== panelOpen) {
         panelOpen = next;
         expandedWhileOpen = false;
@@ -961,7 +1057,15 @@
   });
   chrome.storage.onChanged.addListener((ch, area) => {
     if (area !== 'local' || !alive) return;
-    if (ch.settings) { settings = { ...settings, ...(ch.settings.newValue || {}) }; theme(); if (!settings.widget) hide(); else { rerenderCurrent(); place(); } }
+    if (ch.settings) {
+      settings = { ...settings, ...(ch.settings.newValue || {}) };
+      theme();
+      if (drawerHost) {
+        if (settings.theme === 'light' || settings.theme === 'dark') drawerHost.dataset.theme = settings.theme;
+        else delete drawerHost.dataset.theme;
+      }
+      if (!settings.widget) hide(); else { rerenderCurrent(); place(); }
+    }
     if (ch.resume || ch.resumes || ch.profile || ch.profileData || ch.tailored || ch.settings) { lastHash = ''; schedule(300); }
   });
 })();

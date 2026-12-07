@@ -70,7 +70,8 @@
     {
       "resources": [
         "lib/fonts/Geist-Variable.woff2",
-        "studio/studio.html"
+        "studio/studio.html",
+        "sidepanel/sidepanel.html"
       ],
       "matches": [
         "http://*/*",

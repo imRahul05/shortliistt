@@ -14,10 +14,20 @@ let S = await getState();
 let job = null, jobA = null, match = null, aiState = 'unsupported', currentTabId = null;
 const aiReqCache = new Map();
 
+const isDrawer = new URLSearchParams(location.search).get('drawer') === '1';
+if (isDrawer) {
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
+      try { window.parent.postMessage({ type: 'shortlist-close-drawer' }, '*'); } catch {}
+    }
+  });
+}
+
 /* ---------------- Side panel open/close presence port ---------------- */
 (async () => {
   try {
-    // Only report side-panel presence when actually inside the side panel (not when opened as a tab from a notification).
+    // Only report native side-panel presence when actually inside Chrome's side panel (not a tab or in-page drawer).
+    if (isDrawer) return;
     const asTab = await chrome.tabs.getCurrent().catch(() => null);
     if (asTab) return;
     const win = await chrome.windows.getCurrent().catch(() => null);
@@ -1137,6 +1147,7 @@ $('#profileForm').addEventListener('input', debounce(async () => {
 }, 500));
 
 $('#setWidget').addEventListener('change', e => { S.settings.widget = e.target.checked; save({ settings: S.settings }); });
+$('#panelMode').addEventListener('change', e => { S.settings.panelMode = e.target.value; save({ settings: S.settings }); });
 $('#widgetStyle').addEventListener('change', e => { S.settings.widgetStyle = e.target.value; save({ settings: S.settings }); });
 $('#setListBadges').addEventListener('change', e => { S.settings.listBadges = e.target.checked; save({ settings: S.settings }); });
 $('#inlineDraft').addEventListener('change', e => { S.settings.inlineDraft = e.target.checked; save({ settings: S.settings }); });
@@ -1301,6 +1312,7 @@ renderTracker();
 if (location.hash === '#tracker') showTab('tracker');
 if (location.hash === '#profile') showTab('profile');
 $('#setWidget').checked = S.settings.widget !== false;
+$('#panelMode').value = S.settings.panelMode || 'drawer';
 $('#widgetStyle').value = S.settings.widgetStyle || 'dock';
 $('#setListBadges').checked = S.settings.listBadges !== false;
 $('#inlineDraft').checked = S.settings.inlineDraft !== false;
