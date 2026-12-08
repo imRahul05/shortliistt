@@ -850,6 +850,28 @@
     if (!NON_JOB_HOST.test(location.hostname) || isMultiPurposeForm()) scheduleForm(900);
     setTimeout(checkConfirmation, 600);
   }).observe(document.documentElement, { childList: true, subtree: true });
+  /* ---------- Trusted-Types-safe DOM builders (zero innerHTML, works on LinkedIn strict CSP) ---------- */
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function mkSvg(d, opts = {}) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', opts.stroke || 'currentColor');
+    svg.setAttribute('stroke-width', opts.sw || '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    if (opts.join) svg.setAttribute('stroke-linejoin', opts.join);
+    const p = document.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+    return svg;
+  }
+  function mkEl(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+
   /* ---------- In-page Resume Studio modal drawer (no new tab needed) ---------- */
   let studioHost = null, studioEscHandler = null, studioMsgHandler = null, studioPrevTitle = null;
   function restoreStudioTitle() {
@@ -874,7 +896,9 @@
     if (settings.theme === 'light' || settings.theme === 'dark') h.dataset.theme = settings.theme;
     const sr = h.attachShadow({ mode: 'open' });
     const title = hash === '#letter' ? 'Cover Letter Studio' : 'Resume Studio';
-    sr.innerHTML = `<style>
+
+    const style = document.createElement('style');
+    style.textContent = `
       :host{--bg:#fff;--fg:#0a0a0b;--mut:#6b6b74;--line:#e6e6ea;--soft:#f4f4f6}
       @media (prefers-color-scheme:dark){:host(:not([data-theme=light])){--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25}}
       :host([data-theme=dark]){--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25}
@@ -894,27 +918,36 @@
       .x:hover{background:var(--soft);color:var(--fg)}
       .x svg{width:15px;height:15px}
       iframe{width:100%;flex:1;border:0;display:block;background:var(--bg)}
-      @media (prefers-reduced-motion:reduce){.bd,.sh{animation:none!important}}
-    </style>
-    <div class="bd" id="bd">
-      <div class="sh" id="sh" role="dialog" aria-modal="true" aria-label="${esc(title)}">
-        <div class="bar">
-          <span class="mark">${ICON.mark}</span>
-          <span class="ttl">${esc(title)}</span>
-          <span class="hint">Editing right on this page · Esc to close</span>
-          <button class="btn" id="popout" title="Open in full browser tab">↗ Full tab</button>
-          <button class="x" id="close" title="Close (Esc)">${ICON.x}</button>
-        </div>
-      </div>
-    </div>`;
+      @media (prefers-reduced-motion:reduce){.bd,.sh{animation:none!important}}`;
+    const bd = mkEl('div', 'bd');
+    const sh = mkEl('div', 'sh');
+    sh.setAttribute('role', 'dialog');
+    sh.setAttribute('aria-modal', 'true');
+    sh.setAttribute('aria-label', title);
+    const bar = mkEl('div', 'bar');
+    const mark = mkEl('span', 'mark');
+    mark.appendChild(mkSvg('M5 12.5l4.5 4.5L19 7.5', { stroke: 'var(--bg)', sw: '3.2', join: 'round' }));
+    const ttl = mkEl('span', 'ttl', title);
+    const hint = mkEl('span', 'hint', 'Editing right on this page · Esc to close');
+    const popout = mkEl('button', 'btn', '↗ Full tab');
+    popout.title = 'Open in full browser tab';
+    const closeBtn = mkEl('button', 'x');
+    closeBtn.title = 'Close (Esc)';
+    closeBtn.appendChild(mkSvg('M6 6l12 12M18 6L6 18'));
+    bar.append(mark, ttl, hint, popout, closeBtn);
+
     const iframe = document.createElement('iframe');
     iframe.id = 'frame';
     iframe.allow = 'clipboard-read; clipboard-write; language-model; summarizer; proofreader';
     iframe.src = url;
-    sr.getElementById('sh').appendChild(iframe);
-    sr.getElementById('close').addEventListener('click', closeStudioOverlay);
-    sr.getElementById('bd').addEventListener('click', e => { if (e.target.id === 'bd') closeStudioOverlay(); });
-    sr.getElementById('popout').addEventListener('click', () => {
+
+    sh.append(bar, iframe);
+    bd.appendChild(sh);
+    sr.append(style, bd);
+
+    closeBtn.addEventListener('click', closeStudioOverlay);
+    bd.addEventListener('click', e => { if (e.target === bd) closeStudioOverlay(); });
+    popout.addEventListener('click', () => {
       closeStudioOverlay();
       send({ type: 'open-studio', newTab: true, hash });
     });
@@ -983,7 +1016,9 @@
     h.style.cssText = 'all:initial;position:fixed;top:10px;right:10px;bottom:10px;z-index:2147483646;pointer-events:none;display:block;';
     if (settings.theme === 'light' || settings.theme === 'dark') h.dataset.theme = settings.theme;
     const sr = h.attachShadow({ mode: 'open' });
-    sr.innerHTML = `<style>
+
+    const style = document.createElement('style');
+    style.textContent = `
       :host{--bg:#fff;--fg:#0a0a0b;--mut:#6b6b74;--line:#e6e6ea;--soft:#f4f4f6}
       @media (prefers-color-scheme:dark){:host(:not([data-theme=light])){--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25}}
       :host([data-theme=dark]){--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25}
@@ -1001,23 +1036,31 @@
       .x:hover{background:var(--soft);color:var(--fg)}
       .x svg{width:14px;height:14px}
       iframe{width:100%;flex:1;border:0;display:block;background:var(--bg)}
-      @media (prefers-reduced-motion:reduce){.dr{animation:none!important;transition:none!important}}
-    </style>
-    <div class="dr" id="dr" role="complementary" aria-label="Shortlist panel">
-      <div class="bar">
-        <span class="mark">${ICON.mark}</span>
-        <span class="ttl">Shortlist</span>
-        <button class="btn" id="dockNative" title="Open in Chrome Side Panel instead">↗ Side panel</button>
-        <button class="x" id="close" title="Close (Esc)">${ICON.x}</button>
-      </div>
-    </div>`;
+      @media (prefers-reduced-motion:reduce){.dr{animation:none!important;transition:none!important}}`;
+    const dr = mkEl('div', 'dr');
+    dr.setAttribute('role', 'complementary');
+    dr.setAttribute('aria-label', 'Shortlist panel');
+    const bar = mkEl('div', 'bar');
+    const mark = mkEl('span', 'mark');
+    mark.appendChild(mkSvg('M5 12.5l4.5 4.5L19 7.5', { stroke: 'var(--bg)', sw: '3.2', join: 'round' }));
+    const ttl = mkEl('span', 'ttl', 'Shortlist');
+    const dockNative = mkEl('button', 'btn', '↗ Side panel');
+    dockNative.title = 'Open in Chrome Side Panel instead';
+    const closeBtn = mkEl('button', 'x');
+    closeBtn.title = 'Close (Esc)';
+    closeBtn.appendChild(mkSvg('M6 6l12 12M18 6L6 18'));
+    bar.append(mark, ttl, dockNative, closeBtn);
+
     const iframe = document.createElement('iframe');
     iframe.id = 'panelFrame';
     iframe.allow = 'clipboard-read; clipboard-write; language-model; summarizer; proofreader';
     iframe.src = url;
-    sr.getElementById('dr').appendChild(iframe);
-    sr.getElementById('close').addEventListener('click', () => closePanelDrawer());
-    sr.getElementById('dockNative').addEventListener('click', () => {
+
+    dr.append(bar, iframe);
+    sr.append(style, dr);
+
+    closeBtn.addEventListener('click', () => closePanelDrawer());
+    dockNative.addEventListener('click', () => {
       closePanelDrawer();
       send({ type: 'open-panel', native: true });
     });
