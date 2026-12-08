@@ -8,6 +8,7 @@ import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from '.
 import { normQueueUrl, enqueueJobs, updateQueueItem, removeQueueItem, nextQueuedItem, queueStats, isScheduleDue, formatScheduleLabel, localDayKey } from '../lib/queue.js';
 import { shortModelName, DEFAULT_LOCAL_URLS, isComputerUseModel, parseVisualAction, needsExtractionClean } from '../lib/ai.js';
 import { md } from '../lib/ui.js';
+import { shouldShowFeedbackPrompt, buildGitHubFeedbackUrl, SNOOZE_MS } from '../lib/feedback.js';
 const text = cleanResumeText(RESUME);
 const model = parseResumeModel(text);
 console.log('name:', model.name, '| headline:', model.headline, '| contact:', model.contact);
@@ -254,5 +255,26 @@ assert.equal(needsExtractionClean({ source: 'Indeed', title: 'Senior Engineer', 
 assert.equal(needsExtractionClean({ source: 'structured data', title: 'Senior Engineer', company: 'Acme', location: 'Remote', description: longJd }), false);
 assert.equal(needsExtractionClean({ source: 'job description block', title: 'Senior Engineer | Careers at Acme', company: '', location: '', description: longJd }), true);
 assert.equal(needsExtractionClean({ source: 'page', title: 'Backend Engineer', company: 'Acme', location: 'Bengaluru', description: longJd }), false);
+
+// GitHub Star & Feedback prompt gating + pre-filled Issue URL builder
+const t0 = 1_700_000_000_000;
+const h25 = t0 + 25 * 3600 * 1000;
+assert.equal(shouldShowFeedbackPrompt({ firstSeenAt: t0, status: 'pending' }, { historyCount: 2 }, t0 + 1000), false);
+assert.equal(shouldShowFeedbackPrompt({ firstSeenAt: t0, status: 'pending' }, { historyCount: 5 }, t0 + 3600 * 1000), false);
+assert.equal(shouldShowFeedbackPrompt({ firstSeenAt: t0, status: 'pending' }, { historyCount: 5 }, h25), true);
+assert.equal(shouldShowFeedbackPrompt({ firstSeenAt: t0, status: 'pending' }, { historyCount: 8 }, t0 + 1000), true);
+assert.equal(shouldShowFeedbackPrompt({ firstSeenAt: t0, status: 'pending' }, { tailoredCount: 1 }, t0 + 1000), true);
+assert.equal(shouldShowFeedbackPrompt({ firstSeenAt: t0, status: 'pending' }, { appsCount: 1 }, t0 + 1000), true);
+assert.equal(shouldShowFeedbackPrompt({ firstSeenAt: t0, status: 'starred' }, { historyCount: 20 }, h25), false);
+assert.equal(shouldShowFeedbackPrompt({ firstSeenAt: t0, status: 'dismissed' }, { historyCount: 20 }, h25), false);
+assert.equal(shouldShowFeedbackPrompt({ firstSeenAt: t0, status: 'snoozed', snoozeUntil: t0 + SNOOZE_MS }, { historyCount: 20 }, t0 + 1000), false);
+assert.equal(shouldShowFeedbackPrompt({ firstSeenAt: t0, status: 'snoozed', snoozeUntil: t0 + SNOOZE_MS }, { historyCount: 20 }, t0 + SNOOZE_MS + 1000), true);
+
+const fbUrl = new URL(buildGitHubFeedbackUrl({ kind: 'bug', title: 'Indeed card issue', message: 'Salary missing', version: '1.0.16', browser: 'Chrome 138' }));
+assert.equal(fbUrl.origin + fbUrl.pathname, 'https://github.com/imRahul05/shortliistt/issues/new');
+assert.equal(fbUrl.searchParams.get('labels'), 'bug');
+assert.equal(fbUrl.searchParams.get('title'), 'Indeed card issue');
+assert.ok(fbUrl.searchParams.get('body').includes('Salary missing'));
+assert.ok(fbUrl.searchParams.get('body').includes('v1.0.16'));
 
 console.log('ALL ASSERTIONS PASSED');
