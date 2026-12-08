@@ -498,9 +498,53 @@
         </div>
         <div class="row" style="margin-top:12px"><button id="wipe" class="btn small danger-outline">Delete all my data</button><a class="btn small ghost" href="https://shortliistt.vercel.app/privacy" target="_blank" rel="noopener">Privacy policy</a></div>
       </div>
+
+      <div class="card" id="communityCard">
+        <h3>Support &amp; Feedback</h3>
+        <p class="muted small lead">Shortlist is 100% free, local, and open source. Star the repo or share an idea or bug anytime.</p>
+        <div class="row">
+          <button type="button" id="profStarBtn" class="btn small fb-star-btn">★ Star on GitHub</button>
+          <button type="button" id="profFeedbackBtn" class="btn small ghost">Send feedback</button>
+        </div>
+      </div>
     </div>
   </section>
 </main>
+
+<div id="fbFloat" class="fb-float" role="region" aria-label="Star or send feedback" hidden>
+  <div class="fb-head">
+    <span class="fb-ico" aria-hidden="true">★</span>
+    <div class="fb-copy">
+      <div class="fb-title">Enjoying Shortlist?</div>
+      <div class="fb-sub">100% free &amp; local. A GitHub star helps others find it — or tell us what to improve.</div>
+    </div>
+    <button type="button" class="fb-x" id="fbDismissBtn" title="Don’t show again" aria-label="Dismiss">×</button>
+  </div>
+  <div class="fb-actions">
+    <button type="button" class="btn small fb-star-btn" id="fbStarBtn">★ Star on GitHub</button>
+    <button type="button" class="btn small ghost" id="fbOpenBtn">Feedback</button>
+    <button type="button" class="fb-later" id="fbSnoozeBtn">Later</button>
+  </div>
+</div>
+
+<dialog id="fbDlg" class="dl-dlg fb-dlg">
+  <form id="fbForm" method="dialog">
+    <h3>Send feedback</h3>
+    <p class="muted small" style="margin:0 0 10px">Opens a pre-filled GitHub Issue with your Shortlist version. Zero personal or resume data is included.</p>
+    <div class="fb-kinds" role="radiogroup" aria-label="Feedback type">
+      <button type="button" class="fb-kind active" data-kind="idea">Feature idea</button>
+      <button type="button" class="fb-kind" data-kind="bug">Bug report</button>
+      <button type="button" class="fb-kind" data-kind="feedback">General</button>
+    </div>
+    <label class="field">Summary<input type="text" id="fbTitle" placeholder="e.g. Support Workday custom dropdowns"></label>
+    <label class="field">Details<textarea id="fbMsg" rows="4" placeholder="What worked well, what broke, or what would save you time?"></textarea></label>
+    <div class="row" style="justify-content:flex-end;margin-top:12px">
+      <button type="button" class="btn small ghost" id="fbCancelBtn">Cancel</button>
+      <button type="submit" class="btn small primary" id="fbSubmitBtn">Open on GitHub →</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="aiDlDlg" class="dl-dlg">
   <form method="dialog">
     <h3>Download Chrome’s AI model?</h3>

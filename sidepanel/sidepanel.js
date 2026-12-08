@@ -10,6 +10,7 @@ import { getActiveAIEngine, AI_LABEL, aiInsights, aiAnswer, aiCoverLetter, downl
 import { $, $$, toast, md, download, busy, scoreClass, scoreColor, ICON, MARK, fmtMonths, fmtMonth } from '../lib/ui.js';
 import { escapeHtml as esc, debounce } from '../lib/text.js';
 import { queueStats, formatScheduleLabel, DEFAULT_SCHEDULE, normQueueUrl } from '../lib/queue.js';
+import { REPO_URL, SNOOZE_MS, DEFAULT_FEEDBACK_STATE, shouldShowFeedbackPrompt, buildGitHubFeedbackUrl } from '../lib/feedback.js';
 
 let S = await getState();
 let job = null, jobA = null, match = null, aiState = 'unsupported', aiEngine = null, currentTabId = null;
@@ -261,7 +262,7 @@ function rescore() {
   showState('job');
   renderMatch();
   renderTrackRow();
-  addHistory({ url: job.url, title: job.title, company: job.company, score: match.score, resumeLabel: matchedResumeLabel }).then(renderHistory);
+  addHistory({ url: job.url, title: job.title, company: job.company, score: match.score, resumeLabel: matchedResumeLabel }).then(() => { renderHistory(); maybeShowFeedbackPrompt(); });
   runBrief().finally(runAIRequirements);
   if (!$('#tab-apply').hidden) autoLetter();
   maybePending();
@@ -2175,3 +2176,89 @@ async function renderDevCheck() {
     '<div class="muted small" style="margin-top:4px">Chrome doesn’t let extensions see free disk space or GPU memory. “AI status” is Chrome’s own verdict.</div>';
 }
 $('#aiReqBox').addEventListener('toggle', e => { if (e.target.open) renderDevCheck(); });
+
+/* ---------------- GitHub Star & Feedback prompt (100% local, zero backend) ---------------- */
+let fbKind = 'idea';
+async function getFeedbackState() {
+  const { feedbackPrompt } = await chrome.storage.local.get('feedbackPrompt');
+  const st = { ...DEFAULT_FEEDBACK_STATE, ...(feedbackPrompt || {}) };
+  if (!st.firstSeenAt) {
+    st.firstSeenAt = Date.now();
+    await chrome.storage.local.set({ feedbackPrompt: st });
+  }
+  return st;
+}
+async function updateFeedbackState(patch) {
+  const st = { ...(await getFeedbackState()), ...patch };
+  await chrome.storage.local.set({ feedbackPrompt: st });
+  return st;
+}
+async function maybeShowFeedbackPrompt() {
+  const card = $('#fbFloat');
+  if (!card) return;
+  try {
+    const [fbState, data] = await Promise.all([
+      getFeedbackState(),
+      chrome.storage.local.get(['history', 'tailored', 'applications']),
+    ]);
+    const show = shouldShowFeedbackPrompt(fbState, {
+      historyCount: Array.isArray(data.history) ? data.history.length : 0,
+      tailoredCount: data.tailored && typeof data.tailored === 'object' ? Object.keys(data.tailored).length : 0,
+      appsCount: data.applications && typeof data.applications === 'object' ? Object.keys(data.applications).length : 0,
+    });
+    card.hidden = !show;
+  } catch {}
+}
+async function openStarRepo() {
+  await updateFeedbackState({ status: 'starred' });
+  const card = $('#fbFloat');
+  if (card) card.hidden = true;
+  chrome.tabs.create({ url: REPO_URL }).catch(() => window.open(REPO_URL, '_blank', 'noopener'));
+  toast('Thank you for supporting Shortlist!');
+}
+function openFeedbackDialog() {
+  const dlg = $('#fbDlg');
+  if (!dlg) return;
+  $('#fbTitle').value = '';
+  $('#fbMsg').value = '';
+  dlg.showModal();
+  $('#fbTitle').focus();
+}
+$$('.fb-kind').forEach(btn => btn.addEventListener('click', () => {
+  fbKind = btn.dataset.kind || 'feedback';
+  $$('.fb-kind').forEach(b => b.classList.toggle('active', b === btn));
+}));
+$('#fbStarBtn')?.addEventListener('click', openStarRepo);
+$('#profStarBtn')?.addEventListener('click', openStarRepo);
+$('#fbOpenBtn')?.addEventListener('click', openFeedbackDialog);
+$('#profFeedbackBtn')?.addEventListener('click', openFeedbackDialog);
+$('#fbSnoozeBtn')?.addEventListener('click', async () => {
+  await updateFeedbackState({ status: 'snoozed', snoozeUntil: Date.now() + SNOOZE_MS });
+  $('#fbFloat').hidden = true;
+});
+$('#fbDismissBtn')?.addEventListener('click', async () => {
+  await updateFeedbackState({ status: 'dismissed' });
+  $('#fbFloat').hidden = true;
+});
+$('#fbCancelBtn')?.addEventListener('click', () => $('#fbDlg')?.close());
+$('#fbForm')?.addEventListener('submit', async e => {
+  e.preventDefault();
+  const version = chrome.runtime.getManifest?.().version || '';
+  const chromeMatch = /Chrome\/([\d.]+)/.exec(navigator.userAgent);
+  const browser = chromeMatch ? `Chrome ${chromeMatch[1]}` : 'Chrome';
+  const url = buildGitHubFeedbackUrl({
+    kind: fbKind,
+    title: $('#fbTitle').value,
+    message: $('#fbMsg').value,
+    version,
+    browser,
+  });
+  await updateFeedbackState({ status: 'dismissed' });
+  const card = $('#fbFloat');
+  if (card) card.hidden = true;
+  $('#fbDlg')?.close();
+  chrome.tabs.create({ url }).catch(() => window.open(url, '_blank', 'noopener'));
+  toast('Opened pre-filled feedback on GitHub');
+});
+maybeShowFeedbackPrompt();
+
