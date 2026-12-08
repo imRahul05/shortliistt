@@ -94,7 +94,13 @@ var __shortlistExtract = __shortlistExtract || (() => {
   function platformGate() {
     const p = PLATFORMS.find(([h]) => h.test(location.hostname));
     if (!p) return null;
-    return p[1].test(location.pathname + location.search + location.hash) ? 'job' : 'not-job';
+    if (p[1].test(location.pathname + location.search + location.hash)) return 'job';
+    // Indeed often renders the first selected job in its right-hand split pane before updating ?vjk= in the URL.
+    if (/(^|\.)indeed\./i.test(location.hostname)) {
+      const jd = document.querySelector('#jobDescriptionText, .jobsearch-JobComponent-description');
+      if (jd && (jd.textContent || '').trim().length >= 150) return 'job';
+    }
+    return 'not-job';
   }
 
   // 2) Known job sites
@@ -104,7 +110,11 @@ var __shortlistExtract = __shortlistExtract || (() => {
       title: ['.job-details-jobs-unified-top-card__job-title h1', '.job-details-jobs-unified-top-card__job-title', '.jobs-unified-top-card__job-title', '.t-24.job-details-jobs-unified-top-card__job-title', '.top-card-layout__title', '.jobs-details-top-card__job-title', 'h1'],
       company: ['.job-details-jobs-unified-top-card__company-name a', '.job-details-jobs-unified-top-card__company-name', '.jobs-unified-top-card__company-name', '.topcard__org-name-link', '.jobs-details-top-card__company-url'],
       location: ['.job-details-jobs-unified-top-card__primary-description-container .tvm__text', '.job-details-jobs-unified-top-card__bullet', '.topcard__flavor--bullet'] },
-    { host: /indeed\./, name: 'Indeed', desc: ['#jobDescriptionText', '.jobsearch-JobComponent-description'], title: ['[data-testid="jobsearch-JobInfoHeader-title"]', '.jobsearch-JobInfoHeader-title', 'h1'], company: ['[data-testid="inlineHeader-companyName"]', '[data-company-name]'] },
+    { host: /indeed\./, name: 'Indeed',
+      desc: ['#jobDescriptionText', '.jobsearch-JobComponent-description', '[data-testid="jobsearch-JobComponent-description"]'],
+      title: ['[data-testid="jobsearch-JobInfoHeader-title"] span:first-child', '[data-testid="jobsearch-JobInfoHeader-title"]', 'h2.jobsearch-JobInfoHeader-title', 'h1.jobsearch-JobInfoHeader-title', '.jobsearch-JobInfoHeader-title-container h2', '.jobsearch-JobInfoHeader-title-container h1', '[data-testid="simpler-simplified-header"] h2', '#viewJobSSRRoot h1', '#viewJobSSRRoot h2'],
+      company: ['[data-testid="inlineHeader-companyName"] a', '[data-testid="inlineHeader-companyName"]', '[data-company-name]', '.jobsearch-InlineCompanyRating-companyHeader a'],
+      location: ['[data-testid="inlineHeader-companyLocation"]', '[data-testid="job-location"]', '[data-testid="jobsearch-JobInfoHeader-companyLocation"]'] },
     { host: /greenhouse\.io/, name: 'Greenhouse', desc: ['.job__description', '#content', '#app_body .content', '.job-post'], title: ['.job__title h1', '.app-title', 'h1'], company: ['.company-name', '.job__header .company'] },
     { host: /lever\.co/, name: 'Lever', desc: ['.posting-page [data-qa="job-description"]', '.posting-page .content', '.section-wrapper.page-full-width'], title: ['.posting-headline h2', 'h2'], company: [] },
     { host: /myworkdayjobs|workday/, name: 'Workday', desc: ['[data-automation-id="jobPostingDescription"]'], title: ['[data-automation-id="jobPostingHeader"]', 'h2', 'h1'], company: [] },
@@ -144,6 +154,12 @@ var __shortlistExtract = __shortlistExtract || (() => {
     if (!best) return null;
     return { title: nearestTitle(best), company: '', description: nodeToText(best), source: 'job description block' };
   }
+  const JUNK_TITLE_RE = /(add this job|view your match|match score|sign in|log in|create (an )?account|upload (your )?resume|unlock premium|save this job|job alert|similar jobs|people also viewed|recommended jobs|featured jobs|top picks|about the job|job description|^\d[\d,]*\+?\s+.*jobs?\b|\bjobs?\s+in\b|\bjobs?\s*$)/i;
+  function cleanJobTitle(raw) {
+    const t = clean(raw || '').replace(/\s*[-–—]\s*job\s*post\s*$/i, '').trim();
+    if (!t || t.length < 3 || t.length > 120 || JUNK_TITLE_RE.test(t)) return '';
+    return t;
+  }
   function fromSite() {
     const s = SITES.find(x => x.host.test(location.hostname));
     if (!s) return null;
@@ -151,12 +167,23 @@ var __shortlistExtract = __shortlistExtract || (() => {
     if (!el) return null;
     const d = nodeToText(el);
     if (d.length < 150) return null;
-    let title = txt(s.title), company = txt(s.company);
+    let title = cleanJobTitle(txt(s.title)), company = txt(s.company);
     if (s.name === 'LinkedIn') {
       // "(3) Senior Engineer | Acme | LinkedIn" — reliable even when class names change.
       const parts = document.title.replace(/^\(\d+\)\s*/, '').split(' | ');
-      if (parts.length >= 3 && parts[parts.length - 1] === 'LinkedIn') { title ||= parts[0]; company ||= parts[1]; }
-      if (/^(about the job|jobs?|linkedin)$/i.test(title)) title = '';
+      if (parts.length >= 3 && parts[parts.length - 1] === 'LinkedIn') { title ||= cleanJobTitle(parts[0]); company ||= parts[1]; }
+    }
+    if (s.name === 'Indeed' && !title) {
+      // Scan right-pane headings skipping third-party extension/promo banners (e.g. "Add this job to view your Match Score").
+      const pane = el.closest('.jobsearch-RightPane, .jobsearch-ViewJobLayout-jobDisplay, #viewJobSSRRoot, main');
+      for (const h of [...(pane?.querySelectorAll('h1, h2, [role="heading"]') || [])]) {
+        const cand = cleanJobTitle(h.textContent);
+        if (cand && !ANCHOR.test(cand)) { title = cand; break; }
+      }
+      if (!title) {
+        const dt = clean(document.title || '').split(/\s*[-–—|]\s*/)[0];
+        title = cleanJobTitle(dt);
+      }
     }
     return { title, company, location: s.location ? txt(s.location) : '', description: d, source: s.name };
   }
@@ -179,10 +206,10 @@ var __shortlistExtract = __shortlistExtract || (() => {
   }
   function nearestTitle(el) {
     for (let a = el, i = 0; a && i < 8; a = a.parentElement, i++) {
-      const h = [...a.querySelectorAll('h1,h2')].find(x => { const t = clean(x.textContent); return t.length > 3 && t.length < 120 && !ANCHOR.test(t); });
-      if (h) return clean(h.textContent);
+      const h = [...a.querySelectorAll('h1,h2')].find(x => { const t = cleanJobTitle(x.textContent); return t && !ANCHOR.test(t); });
+      if (h) return cleanJobTitle(h.textContent);
     }
-    return txt('h1') || document.title;
+    return cleanJobTitle(txt('h1')) || cleanJobTitle(document.title.split(/\s*[-–—|]\s*/)[0]) || document.title;
   }
 
   // 4) Heuristic: densest JD-looking block (textContent only — no layout cost).

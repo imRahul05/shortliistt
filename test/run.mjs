@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { JOB, RESUME } from './fixtures.mjs';
-import { analyzeJob, matchJob } from '../lib/matcher.js';
-import { parseResumeModel, modelToText, modelSections, renderResumeHTML, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename } from '../lib/resume-model.js';
-import { cleanResumeText } from '../lib/resume-parser.js';
+import { analyzeJob, matchJob, scoreJobCard, pickBestResume } from '../lib/matcher.js';
+import { parseResumeModel, modelToText, modelSections, renderResumeHTML, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, dedupeModel } from '../lib/resume-model.js';
+import { cleanResumeText, stripIconGlyphs } from '../lib/resume-parser.js';
 import { sanitizeCompany, fillValues } from '../lib/ai-guide.js';
 import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from '../lib/screening.js';
+import { normQueueUrl, enqueueJobs, updateQueueItem, removeQueueItem, nextQueuedItem, queueStats, isScheduleDue, formatScheduleLabel, localDayKey } from '../lib/queue.js';
+import { shortModelName, DEFAULT_LOCAL_URLS, isComputerUseModel, parseVisualAction, needsExtractionClean } from '../lib/ai.js';
 import { md } from '../lib/ui.js';
 const text = cleanResumeText(RESUME);
 const model = parseResumeModel(text);
@@ -60,6 +62,7 @@ assert.equal(formatResumeFilename(model, sampleJob, 'name_role'), 'RAHUL_SHARMA_
 assert.equal(formatResumeFilename(model, sampleJob, 'name_company'), 'RAHUL_SHARMA_Acme_Payments');
 assert.equal(formatResumeFilename(model, sampleJob, 'name_jobid'), 'RAHUL_SHARMA_JR90812');
 assert.ok(!/tailored/i.test(formatResumeFilename(model, sampleJob, 'name_role')));
+assert.equal(formatResumeFilename(model, { ...sampleJob, title: 'Add this job to view your Match Score' }, 'name_role'), 'RAHUL_SHARMA_Software_Engineer');
 
 // Screening question auto-answer assertions (tailored resume + JD + private-field guard)
 const know = buildCandidateKnowledge({
@@ -78,4 +81,178 @@ assert.equal(answerScreeningQuestion('4. What is your current CTC?', know), null
 assert.equal(shouldAskAI('4. What is your current CTC?'), false);
 assert.equal(shouldAskAI('Why do you want to join our engineering team?'), true);
 console.log('SCREENING ANSWERS:', { feAns, beAns, dbAns });
+
+// Inline job-list card scoring assertions
+const resumeDoc = { text, sections: modelSections(model), profile: {} };
+const goodCard = scoreJobCard({
+  title: 'Senior Java Backend Engineer',
+  company: 'FinTech Corp',
+  experience: '4-7 Yrs',
+  skills: ['Java', 'Spring Boot', 'AWS', 'Docker', 'MySQL'],
+  snippet: 'Build scalable microservices in Java and Spring Boot on AWS.',
+}, resumeDoc);
+const badCard = scoreJobCard({
+  title: 'Senior iOS Developer',
+  company: 'MobileCo',
+  experience: '5+ Yrs',
+  skills: ['Swift', 'Objective-C', 'iOS', 'Xcode'],
+  snippet: 'Build native iOS apps in Swift and UIKit.',
+}, resumeDoc);
+console.log('CARD SCORES:', { good: goodCard.score, bad: badCard.score });
+assert.ok(goodCard.score >= 75, `Expected strong card score >= 75, got ${goodCard.score}`);
+assert.ok(badCard.score < 50, `Expected mismatched card score < 50, got ${badCard.score}`);
+assert.ok(goodCard.score > badCard.score + 35, `Expected clear separation between good (${goodCard.score}) and bad (${badCard.score}) cards`);
+
+// Multi-resume auto-matching assertions (Phase 2)
+const javaRes = { id: 'r_java', label: 'Java Backend', text, sections: modelSections(model) };
+const aiText = 'ALEX RIVERA\nAI Engineer | Python · PyTorch · LLMs · RAG\nSkills: Python, PyTorch, LangChain, FastAPI, Docker, PostgreSQL, LLMs\nExperience\nAI Engineer — NeuralCo Jan 2021 – Present\n- Built production LLM RAG pipelines in Python, FastAPI, and PyTorch.';
+const aiRes = { id: 'r_ai', label: 'AI / Python', text: aiText, sections: modelSections(parseResumeModel(aiText)) };
+const aiCard = { title: 'GenAI / LLM Engineer', company: 'OpenLabs', skills: ['Python', 'PyTorch', 'LangChain', 'FastAPI', 'LLMs'], snippet: 'Build RAG agents and LLM APIs in Python and FastAPI.' };
+const bestForAI = pickBestResume(aiCard, javaRes, [javaRes, aiRes], {}, {}, true);
+const bestForJava = pickBestResume(JOB, aiRes, [javaRes, aiRes], {}, {}, false);
+console.log('MULTI-RESUME PICKS:', { aiJob: bestForAI.best.label, aiScore: bestForAI.result.score, javaJob: bestForJava.best.label, javaScore: bestForJava.result.score });
+assert.equal(bestForAI.best.label, 'AI / Python');
+assert.equal(bestForJava.best.label, 'Java Backend');
+
+// Icon-font glyph cleanup & deduplication assertions
+const dirtyContact = '§ [github.com/imRahul05](https://github.com/imRahul05) | ï [linkedin.com/in/imrahul05](https://linkedin.com/in/imrahul05) | ¹ [imrahul.me](https://imrahul.me/) | # [imrahul2516@gmail.com](mailto:imrahul2516@gmail.com)';
+const cleanedContact = stripIconGlyphs(dirtyContact);
+assert.equal(cleanedContact, '[github.com/imRahul05](https://github.com/imRahul05) | [linkedin.com/in/imrahul05](https://linkedin.com/in/imrahul05) | [imrahul.me](https://imrahul.me/) | [imrahul2516@gmail.com](mailto:imrahul2516@gmail.com)');
+assert.ok(!/[§ï¹#]/.test(cleanedContact), `Unexpected icon glyph in: ${cleanedContact}`);
+
+const dupModel = {
+  name: 'Rahul Kumar',
+  headline: 'Senior Software Engineer Engineer',
+  contact: dirtyContact,
+  sections: [
+    { id: 's1', kind: 'summary', title: 'Summary', body: 'Experienced backend engineer building scalable APIs. Experienced backend engineer building scalable APIs. Focused on cloud cloud reliability.' },
+    { id: 's2', kind: 'skills', title: 'Skills', body: 'Languages: Java, Python, java, Go, Python\nCloud: AWS, Docker, AWS' },
+    { id: 's3', kind: 'experience', title: 'Experience', body: 'Acme Corp — Senior Engineer\n- Built built scalable microservices in Java.\n- Built scalable microservices in Java.\n- Reduced p99 latency by 40%.' },
+  ],
+};
+dedupeModel(dupModel);
+assert.equal(dupModel.headline, 'Senior Software Engineer');
+assert.ok(!/[§ï¹#]/.test(dupModel.contact));
+assert.equal(dupModel.sections[0].body, 'Experienced backend engineer building scalable APIs. Focused on cloud reliability.');
+assert.equal(dupModel.sections[1].body, 'Languages: Java, Python, Go\nCloud: AWS, Docker');
+assert.equal(dupModel.sections[2].body, 'Acme Corp — Senior Engineer\n- Built scalable microservices in Java.\n- Reduced p99 latency by 40%.');
+
+// Apply Queue & Scheduled Routine assertions (PR #24)
+assert.equal(
+  normQueueUrl('https://www.linkedin.com/jobs/view/12345/?utm_source=feed&trk=abc&currentJobId=12345'),
+  'https://www.linkedin.com/jobs/view/12345?currentJobId=12345',
+);
+let qRes = enqueueJobs([], [
+  { url: 'https://www.linkedin.com/jobs/view/111/?utm_source=x', title: 'Backend Engineer', company: 'Acme', score: 88 },
+  { url: 'https://www.linkedin.com/jobs/view/111/?trk=dup', title: 'Backend Engineer', company: 'Acme', score: 90 },
+  { url: 'https://www.indeed.com/viewjob?jk=abc&utm_medium=y', title: 'Fullstack Engineer', company: 'Fabric', score: 82 },
+]);
+assert.equal(qRes.added, 2);
+assert.equal(qRes.queue.length, 2);
+assert.equal(qRes.queue[0].score, 90);
+let q = updateQueueItem(qRes.queue, qRes.queue[0].id, { status: 'done' });
+assert.equal(queueStats(q).done, 1);
+assert.equal(queueStats(q).remaining, 1);
+assert.equal(nextQueuedItem(q, q[0].id)?.title, 'Fullstack Engineer');
+q = removeQueueItem(q, q[1].id);
+assert.equal(q.length, 1);
+
+const monMorning = new Date(2026, 11, 7, 9, 15); // Mon Dec 7 2026 09:15 local
+const monEarly = new Date(2026, 11, 7, 8, 45);
+const tueMorning = new Date(2026, 11, 8, 9, 15);
+const sched = { enabled: true, days: [1], hour: 9, minute: 0, lastNotifiedDay: '' };
+assert.equal(isScheduleDue(sched, monMorning), true);
+assert.equal(isScheduleDue(sched, monEarly), false);
+assert.equal(isScheduleDue(sched, tueMorning), false);
+assert.equal(isScheduleDue({ ...sched, lastNotifiedDay: localDayKey(monMorning) }, monMorning), false);
+assert.equal(formatScheduleLabel(sched), 'Mon at 9:00 AM');
+assert.equal(formatScheduleLabel({ enabled: true, days: [1, 2, 3, 4, 5], hour: 18, minute: 30 }), 'Weekdays at 6:30 PM');
+
+// Local MLX / Gemma 4 12B helper assertions (PR #25)
+assert.equal(DEFAULT_LOCAL_URLS[0], 'http://127.0.0.1:8080/v1');
+assert.equal(shortModelName('mlx-community/gemma-4-12B-it-4bit'), 'Gemma 4 12B');
+assert.equal(shortModelName('llama3.2:latest'), 'Llama3.2');
+assert.equal(isComputerUseModel('mlx-community/Fara1.5-9B-8bit'), true);
+assert.equal(isComputerUseModel('mlx-community/gemma-4-12B-it-4bit'), false);
+
+const faraClick = parseVisualAction(
+  '<thought>Click the Next button to continue.</thought>\n<tool_call>{"name":"computer_use","arguments":{"action":"left_click","coordinate":[500,800]}}</tool_call>',
+  { w: 1440, h: 900 },
+);
+assert.equal(faraClick.action, 'click');
+assert.deepEqual(faraClick.coordinate, [720, 720]);
+
+const faraSubmitGuard = parseVisualAction(
+  '<thought>Now click Submit application to finish.</thought>\n<tool_call>{"name":"computer_use","arguments":{"action":"left_click","coordinate":[600,850]}}</tool_call>',
+  { w: 1280, h: 800 },
+);
+assert.equal(faraSubmitGuard.action, 'pause_for_user');
+
+const faraVisit = parseVisualAction('{"action":"visit_url","url":"linkedin.com/jobs/"}');
+assert.equal(faraVisit.action, 'visit_url');
+assert.equal(faraVisit.url, 'https://linkedin.com/jobs/');
+assert.equal(parseVisualAction('{"action":"web_search","query":"Senior React Engineer Bengaluru"}').action, 'web_search');
+assert.equal(parseVisualAction('{"action":"press_key","key":"Enter"}').key, 'Enter');
+assert.equal(parseVisualAction('{"action":"wait","seconds":99}').seconds, 8);
+assert.equal(parseVisualAction('<thought>Click Send invitation to connect.</thought>{"action":"click","coordinate":[400,300]}').action, 'pause_for_user');
+
+const faraXml = parseVisualAction(
+  '<think>I should open LinkedIn first.</think>\n<tool_call>\n<function=computer_use>\n<parameter=action>visit_url</parameter>\n<parameter=url>https://www.linkedin.com/jobs/</parameter>\n</function>\n</tool_call>',
+);
+assert.equal(faraXml.action, 'visit_url');
+assert.equal(faraXml.url, 'https://www.linkedin.com/jobs/');
+
+const faraOpenAITool = parseVisualAction({
+  content: '',
+  tool_calls: [{ function: { name: 'computer_use', arguments: '{"action":"left_click","coordinate":[500,500]}' } }],
+}, { w: 1200, h: 800 });
+assert.equal(faraOpenAITool.action, 'click');
+assert.deepEqual(faraOpenAITool.coordinate, [600, 400]);
+
+const faraPy = parseVisualAction('visit_url("https://www.linkedin.com")');
+assert.equal(faraPy.action, 'visit_url');
+assert.equal(faraPy.url, 'https://www.linkedin.com');
+
+const faraProseJson = parseVisualAction('Update the LinkedIn Jobs search keywords to exactly \'Software Engineer\'. {"action":"type","coordinate":[320,75],"text":"Software Engineer","press_enter":true,}');
+assert.equal(faraProseJson.action, 'type');
+assert.equal(faraProseJson.text, 'Software Engineer');
+assert.ok(faraProseJson.thought.includes('Software Engineer'));
+
+const faraTrunc = parseVisualAction('Clicking search bar. {"action":"click","coordinate":[320,75]');
+assert.equal(faraTrunc.action, 'click');
+assert.deepEqual(faraTrunc.coordinate, [410, 60]);
+
+// Exact Fara1.5-9B 8-bit missing-opening-quote regression + official Fara1.5 tool actions
+const faraMissingQuote = parseVisualAction(
+  'Click the job card to access its Apply button. <tool_call>{"name":"computer_use","arguments":{action":"click","coordinate":[589, 212]}}</tool_call>',
+  { w: 1000, h: 800 },
+);
+assert.equal(faraMissingQuote.action, 'click');
+assert.deepEqual(faraMissingQuote.coordinate, [589, 170]);
+assert.ok(faraMissingQuote.thought.includes('Apply button'));
+
+const faraAsk = parseVisualAction('<tool_call>{"name":"computer_use","arguments":{"action":"ask_user_question","question":"Confirm before submitting?"}}</tool_call>');
+assert.equal(faraAsk.action, 'pause_for_user');
+assert.equal(faraAsk.reason, 'Confirm before submitting?');
+
+const faraTerm = parseVisualAction('<tool_call>{"name":"computer_use","arguments":{"action":"terminate","answer":"Opened 3 recruiter profiles."}}</tool_call>');
+assert.equal(faraTerm.action, 'done');
+assert.equal(faraTerm.reason, 'Opened 3 recruiter profiles.');
+
+const faraBack = parseVisualAction('<tool_call>{"name":"computer_use","arguments":{"action":"history_back"}}</tool_call>');
+assert.equal(faraBack.action, 'history_back');
+
+const faraScrollDown = parseVisualAction('<tool_call>{"name":"computer_use","arguments":{"action":"scroll","pixels":-400}}</tool_call>');
+assert.equal(faraScrollDown.action, 'scroll');
+assert.equal(faraScrollDown.direction, 'down');
+assert.equal(faraScrollDown.amount, 400);
+
+// AI Extraction Normalizer gating assertions
+const longJd = 'We are hiring a Senior Backend Engineer to design scalable Java microservices, Kubernetes clusters, and cloud APIs for our global payments platform.';
+assert.equal(needsExtractionClean({ source: 'LinkedIn', title: 'Senior Engineer', company: 'Acme', location: 'Remote', description: longJd }), false);
+assert.equal(needsExtractionClean({ source: 'Indeed', title: 'Senior Engineer', company: 'Acme', location: 'Bengaluru', description: longJd }), false);
+assert.equal(needsExtractionClean({ source: 'structured data', title: 'Senior Engineer', company: 'Acme', location: 'Remote', description: longJd }), false);
+assert.equal(needsExtractionClean({ source: 'job description block', title: 'Senior Engineer | Careers at Acme', company: '', location: '', description: longJd }), true);
+assert.equal(needsExtractionClean({ source: 'page', title: 'Backend Engineer', company: 'Acme', location: 'Bengaluru', description: longJd }), false);
+
 console.log('ALL ASSERTIONS PASSED');

@@ -2,7 +2,7 @@ import { getState, save } from '../lib/storage.js';
 import { analyzeJob, matchJob, findSkillOccurrences, effectiveProfile, candidateSkills } from '../lib/matcher.js';
 import { stripRich } from '../lib/resume-parser.js';
 import { tokenize, stem } from '../lib/text.js';
-import { parseResumeModel, modelToText, modelSections, renderResumeHTML, RESUME_CSS, RESUME_FONTS, buildHighlighter, reorderSkills, addSkills, alignHeadline, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, newSection, inline, listBullets, setBullet, removeBullets, weakestBullets, sameFacts, bulletRelevance, missingFromResume, addEntry, entryForRole } from '../lib/resume-model.js';
+import { parseResumeModel, modelToText, modelSections, renderResumeHTML, RESUME_CSS, RESUME_FONTS, buildHighlighter, reorderSkills, addSkills, alignHeadline, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, dedupeModel, newSection, inline, listBullets, setBullet, removeBullets, weakestBullets, sameFacts, bulletRelevance, missingFromResume, addEntry, entryForRole } from '../lib/resume-model.js';
 import { modelToDocx, letterToDocx } from '../lib/docx.js';
 import { templateLetter, defaultLetterMeta, relevantEntries } from '../lib/letter.js';
 import { aiAvailability, aiSummary, aiBullets, aiCoverLetter, aiWeave, aiCondense, proofreadAvailable, proofreadLines, diffWords } from '../lib/ai.js';
@@ -12,6 +12,7 @@ import { escapeHtml, debounce } from '../lib/text.js';
 $('#resumeCss').textContent = RESUME_FONTS('../lib/fonts/') + RESUME_CSS;
 $('#brandMark').outerHTML = MARK;
 $$('[data-icon-l]').forEach(el => el.insertAdjacentHTML('afterbegin', ICON[el.dataset.iconL] || ''));
+$$('.card.collapsible > h3 .chev').forEach(el => (el.innerHTML = ICON.chevron));
 
 const S = await getState();
 const { letters = {} } = await chrome.storage.local.get('letters');
@@ -136,15 +137,59 @@ function renderPreview() {
 }
 
 /* ---------------- Live score ---------------- */
+const RING_C = 2 * Math.PI * 31;
+let lastDelta = null;
+const quickAdded = new Set();
 const matchOf = m => matchJob(jobA, { text: modelToText(m), sections: modelSections(m), profile: prof() });
 const scoreOf = m => (jobA ? matchOf(m).score : 0);
 const clone = m => JSON.parse(JSON.stringify(m));
 const gainOf = fn => { if (!jobA) return 0; const c = clone(model); fn(c); return scoreOf(c) - (match?.score ?? scoreOf(model)); };
 const plus = n => (n > 0 ? `+${n}` : '');
 
+function renderQuickSkills() {
+  const el = $('#quickSkills');
+  if (!el) return;
+  if (!jobA || !match || doc !== 'resume') { el.hidden = true; return; }
+  const impRank = { must: 2, important: 1 };
+  const missing = match.skills
+    .filter(s => !s.generic && (s.importance === 'must' || s.importance === 'important') && (s.status === 'missing' || s.status === 'related'))
+    .sort((a, b) => (impRank[b.importance] || 0) - (impRank[a.importance] || 0) || b.weight - a.weight);
+  const matchedNames = new Set(match.skills.filter(s => s.status === 'matched' || s.status === 'implied').map(s => s.name));
+  const recentlyMatched = [...quickAdded].filter(name => matchedNames.has(name));
+  if (!missing.length && !recentlyMatched.length) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  const chips = [
+    ...recentlyMatched.map(name => `<button class="qs-chip added" type="button" disabled>✓ ${escapeHtml(name)}</button>`),
+    ...missing.map(s => `<button class="qs-chip${s.importance === 'must' ? ' must' : ''}" type="button" data-qskill="${escapeHtml(s.name)}" title="${escapeHtml(s.importance === 'must' ? 'Must-have skill — click to add' : 'Important skill — click to add')}"><span class="qs-plus">+</span>${escapeHtml(s.name)}</button>`),
+  ];
+  el.innerHTML = `<div class="qs-head"><span>Missing key skills</span><span class="qs-sub">Click to add</span></div><div class="qs-chips">${chips.join('')}</div>`;
+}
+
+$('#quickSkills').addEventListener('click', e => {
+  const chip = e.target.closest('[data-qskill]');
+  if (!chip || chip.disabled) return;
+  const skill = chip.dataset.qskill;
+  chip.classList.add('added');
+  chip.disabled = true;
+  chip.textContent = `✓ ${skill}`;
+  quickAdded.add(skill);
+  act('Added ' + skill, c => addSkills(c, [skill]));
+  setTimeout(() => {
+    quickAdded.delete(skill);
+    renderQuickSkills();
+  }, 900);
+});
+
 const rescore = debounce(() => {
   if (!jobA) return;
   match = matchOf(model);
+  const pct = Math.max(0, Math.min(100, match.score));
+  const ring = $('#scoreRing'), fill = $('#scoreRingFill');
+  if (ring && fill) {
+    ring.className = 'score-ring ' + scoreClass(pct) + (pct >= 90 ? ' elite' : '');
+    fill.style.strokeDasharray = RING_C.toFixed(2);
+    fill.style.strokeDashoffset = (RING_C * (1 - pct / 100)).toFixed(2);
+  }
   $('#scoreNow').textContent = match.score;
   $('#scoreNow').style.color = scoreColor(match.score);
   $('#verdictNow').textContent = match.verdict;
@@ -153,7 +198,12 @@ const rescore = debounce(() => {
   live.textContent = `${match.score}% match`;
   live.className = 'score-live ' + scoreClass(match.score);
   const d = baseScore == null ? 0 : match.score - baseScore;
-  const dl = $('#scoreDelta'); dl.hidden = !d; dl.textContent = (d > 0 ? '+' : '') + d; dl.className = 'delta ' + (d > 0 ? 'up' : 'down');
+  const dl = $('#scoreDelta');
+  dl.hidden = !d;
+  dl.textContent = (d > 0 ? '+' : '') + d + '%';
+  dl.className = 'delta ' + (d > 0 ? 'up' : 'down') + (lastDelta !== null && d !== lastDelta ? ' bump' : '');
+  lastDelta = d;
+  renderQuickSkills();
   renderSteps();
 }, 150);
 
@@ -442,7 +492,9 @@ $('#autoBtn').addEventListener('click', async () => {
       }
     }
 
-    // Final reorder, render, persist, and transparent summary.
+    // Final deduplication, reorder, render, persist, and transparent summary.
+    const dupFixes = dedupeModel(model);
+    if (dupFixes) changes.push(`cleaned ${dupFixes} duplicate${dupFixes === 1 ? '' : 's'}`);
     match = matchOf(model);
     orderAll(model);
     renderEditor(); renderPreview(); rescore();
@@ -590,6 +642,10 @@ $('#aiBulBtn').addEventListener('click', async () => {
   review(`Rewrites for “${sec.title}”`, props, null, sel => act(`Rewrote ${sel.length} bullets`, c => sel.forEach(p => setBullet(c, p.id, p.neu))));
 });
 $('#rewriteCard > h3').addEventListener('click', () => $('#rewriteCard').classList.toggle('collapsed'));
+$('#editorCard > h3').addEventListener('click', () => {
+  const collapsed = $('#editorCard').classList.toggle('collapsed');
+  if (!collapsed) $$('.sec-body').forEach(autosize);
+});
 
 /* ---------------- Proofread (Chrome Proofreader API, or the Prompt API as a fallback) ---------------- */
 const BUL_LINE = /^(\s*[-•*]\s+)(.+)$/;
@@ -607,6 +663,7 @@ function proofTargets() {
   return out;
 }
 $('#proofBtn').addEventListener('click', async () => {
+  setCustomizeOpen(false);
   const items = proofTargets(), btnEl = $('#proofBtn');
   if (!items.length) return toast(doc === 'letter' ? 'Write the letter first' : 'Nothing to proofread yet');
   busy(btnEl, true, 'Checking…'); working(`Checking spelling and grammar in ${items.length} line${items.length > 1 ? 's' : ''}…`, '#proofOut');
@@ -667,6 +724,36 @@ $('#genLetterAI').addEventListener('click', async () => {
 });
 $('#copyLetter').addEventListener('click', () => navigator.clipboard.writeText([letter.date, letter.recipient, letter.body].filter(Boolean).join('\n\n')).then(() => toast('Copied')));
 
+/* ---------------- Customize popover & Save & Attach ---------------- */
+function setCustomizeOpen(open) {
+  const menu = $('#customizeMenu'), btn = $('#customizeBtn');
+  if (!menu || !btn) return;
+  menu.hidden = !open;
+  btn.setAttribute('aria-expanded', String(open));
+}
+$('#customizeBtn').addEventListener('click', e => {
+  e.stopPropagation();
+  setCustomizeOpen($('#customizeMenu').hidden);
+});
+document.addEventListener('click', e => {
+  if (!$('#customizeMenu').hidden && !e.target.closest('#customizeWrap')) setCustomizeOpen(false);
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('#customizeMenu').hidden) setCustomizeOpen(false);
+});
+
+const inFrame = window.top !== window;
+if (inFrame) $('#attachBtn').hidden = false;
+$('#attachBtn').addEventListener('click', async () => {
+  if (doc === 'resume' && dedupeModel(model)) { renderEditor(); renderPreview(); }
+  persist();
+  S.tailored[jobKey] = model;
+  letters[jobKey] = letter;
+  await save({ tailored: S.tailored, letters });
+  try { window.parent.postMessage({ type: 'shortlist-studio-attach' }, '*'); } catch {}
+  toast('Saved & attaching tailored resume…');
+});
+
 /* ---------------- Doc switch ---------------- */
 function setDoc(d) {
   doc = d;
@@ -678,6 +765,7 @@ function setDoc(d) {
   $('#resetBtn').hidden = d !== 'resume';
   $('#proofOut').hidden = true;
   if (d === 'letter') { renderLetterEditor(); if (!letter.body && jobA) letterFromResume(); }
+  renderQuickSkills();
   renderPreview();
 }
 $$('.doc-seg button').forEach(b => b.addEventListener('click', () => setDoc(b.dataset.doc)));
@@ -697,14 +785,45 @@ async function askPages() {
 }
 
 $('#pdfBtn').addEventListener('click', async () => {
+  setCustomizeOpen(false);
+  if (doc === 'resume' && dedupeModel(model)) { renderEditor(); renderPreview(); }
   if (!(await askPages())) return;
-  const prev = document.title; document.title = fileBase();
+  const fname = fileBase();
+  const prev = document.title;
+  document.title = fname;
+  // Chrome's Save-as-PDF dialog reads the top-level tab's document.title when printing from an iframe.
+  if (inFrame) {
+    try { window.parent.postMessage({ type: 'shortlist-print-title', title: fname }, '*'); } catch {}
+  }
   const hl = $('#hl').checked; if (hl) { $('#hl').checked = false; renderPreview(); }
-  setTimeout(() => { window.print(); document.title = prev; if (hl) { $('#hl').checked = true; renderPreview(); } }, 150);
+  let restored = false;
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    document.title = prev;
+    if (inFrame) {
+      try { window.parent.postMessage({ type: 'shortlist-print-done' }, '*'); } catch {}
+    }
+    if (hl) { $('#hl').checked = true; renderPreview(); }
+  };
+  setTimeout(() => {
+    window.addEventListener('afterprint', restore, { once: true });
+    window.print();
+    setTimeout(restore, 300);
+  }, 150);
 });
-$('#docxBtn').addEventListener('click', () => download(fileBase() + '.docx', doc === 'resume' ? modelToDocx(model) : letterToDocx(model, letter)));
-$('#txtBtn').addEventListener('click', () => download(fileBase() + '.txt', doc === 'resume' ? modelToText(model) : [letter.date, letter.recipient, letter.body].filter(Boolean).join('\n\n')));
+$('#docxBtn').addEventListener('click', () => {
+  setCustomizeOpen(false);
+  if (doc === 'resume' && dedupeModel(model)) { renderEditor(); renderPreview(); }
+  download(fileBase() + '.docx', doc === 'resume' ? modelToDocx(model) : letterToDocx(model, letter));
+});
+$('#txtBtn').addEventListener('click', () => {
+  setCustomizeOpen(false);
+  if (doc === 'resume' && dedupeModel(model)) { renderEditor(); renderPreview(); }
+  download(fileBase() + '.txt', doc === 'resume' ? modelToText(model) : [letter.date, letter.recipient, letter.body].filter(Boolean).join('\n\n'));
+});
 $('#resetBtn').addEventListener('click', () => {
+  setCustomizeOpen(false);
   if (!source() || !confirm('Discard all edits for this job and reload your uploaded resume?')) return;
   model = fresh(); renderEditor(); changed();
 });
@@ -714,10 +833,11 @@ if (jobA) {
   $('#jobChip').textContent = `${job.title}${job.company ? ' @ ' + job.company : ''}`;
   $('#jobChip').title = job.url;
   $('#tailorTitle').textContent = `Tailor for: ${job.title}`;
-  $('#scoreBase').textContent = baseScore ?? '–';
+  $('#scoreBase').textContent = baseScore != null ? `${baseScore}%` : '–';
 } else {
   $('#noJobMsg').hidden = false; $('#tailorBody').hidden = true; $('#scoreLive').hidden = true;
 }
+$('#editorCard').classList.toggle('collapsed', !!jobA);
 renderEditor();
 document.fonts.ready.then(() => renderPreview());
 setDoc(doc);

@@ -23,11 +23,12 @@
   }
 
   let alive = true, lastUrl = '', lastHash = '', settleUntil = 0, timer = null, state = null;
-  let settings = { widget: true, widgetPos: 'br' };
+  let settings = { widget: true, widgetPos: 'br', widgetStyle: 'dock' };
   let userMin = sessionStorage.getItem('shortlist-min') === '1';
   let panelOpen = false;
   let expandedWhileOpen = false;
   const isMinimized = () => userMin || (panelOpen && !expandedWhileOpen);
+  const isDock = () => settings.widgetStyle !== 'card';
   const dismissed = new Set();
 
   const send = msg => new Promise(res => {
@@ -44,11 +45,12 @@
     document.documentElement.appendChild(f);
   } catch {}
 
-  /* ---------- shadow host ---------- */
+  /* ---------- shadow host (pure DOM, Trusted-Types safe on LinkedIn strict CSP) ---------- */
   const host = document.createElement('shortlist-card');
   host.style.cssText = 'all:initial;position:fixed;z-index:2147483646;';
   const root = host.attachShadow({ mode: 'open' });
-  root.innerHTML = `<style>
+  const baseStyle = document.createElement('style');
+  baseStyle.textContent = `
     :host{--aibg:#eef3ff;--aifg:#16244a;--ailine:#d6e1fb;--bg:#fff;--fg:#0a0a0b;--mut:#6b6b74;--line:#e6e6ea;--soft:#f4f4f6;--good:#12804a;--goodbg:#e9f7ef;--warn:#b25e09;--warnbg:#fdf3e6;--bad:#c0322b;--badbg:#fdecea;--shadow:0 1px 2px rgba(0,0,0,.06),0 8px 28px rgba(0,0,0,.12)}
     @media (prefers-color-scheme:dark){:host(:not([data-theme=light])){--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25;--good:#3ccf86;--goodbg:#12301f;--warn:#f0a542;--warnbg:#33240f;--bad:#f2706a;--badbg:#3a1614;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 30px rgba(0,0,0,.5);--aibg:#152342;--aifg:#dbe6ff;--ailine:#22386a}}
     :host([data-theme=dark]){--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25;--good:#3ccf86;--goodbg:#12301f;--warn:#f0a542;--warnbg:#33240f;--bad:#f2706a;--badbg:#3a1614;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 30px rgba(0,0,0,.5);--aibg:#152342;--aifg:#dbe6ff;--ailine:#22386a}
@@ -58,7 +60,7 @@
     .card{width:292px;background:var(--bg);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);overflow:hidden;animation:pop .22s cubic-bezier(.22,1,.36,1)}
     @keyframes pop{from{opacity:0;transform:scale(.95) translateY(4px)}to{opacity:1;transform:none}}
     .head{display:flex;align-items:center;gap:8px;padding:10px 10px 0 14px;cursor:grab;user-select:none;touch-action:none}
-    .head:active,.pill:active{cursor:grabbing}
+    .head:active,.pill:active,.dock:active{cursor:grabbing}
     .mark{width:18px;height:18px;border-radius:5px;background:var(--fg);display:grid;place-items:center}
     .mark svg{width:11px;height:11px;stroke:var(--bg)}
     .brand{font-weight:600;font-size:12.5px;letter-spacing:-.01em;flex:1}
@@ -66,9 +68,15 @@
     .ib:hover{background:var(--soft);color:var(--fg)}
     .ib svg{width:14px;height:14px}
     .body{padding:10px 14px 14px}
-    .score{display:flex;align-items:baseline;gap:8px}
-    .num{font-size:34px;font-weight:600;letter-spacing:-.04em;line-height:1;font-variant-numeric:tabular-nums}
-    .num small{font-size:15px;color:var(--mut);font-weight:500;margin-left:1px}
+    .score{display:flex;align-items:center;gap:10px}
+    .score-meta{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0}
+    .ring{position:relative;display:inline-grid;place-items:center;flex:none}
+    .ring svg{display:block;transform:rotate(-90deg)}
+    .ring .rk{fill:none;stroke:var(--soft)}
+    .ring .rp{fill:none;stroke-linecap:round;transition:stroke-dashoffset .55s cubic-bezier(.22,1,.36,1)}
+    .ring-val{position:absolute;inset:0;display:grid;place-items:center;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.03em;color:var(--fg);line-height:1}
+    .num{font-size:32px;font-weight:600;letter-spacing:-.04em;line-height:1;font-variant-numeric:tabular-nums}
+    .num small{font-size:14px;color:var(--mut);font-weight:500;margin-left:1px}
     .verdict{font-size:12px;font-weight:600;padding:2px 8px;border-radius:99px}
     .bar{height:4px;border-radius:99px;background:var(--soft);margin:10px 0 10px;overflow:hidden}
     .bar i{display:block;height:100%;border-radius:99px;transition:width .6s cubic-bezier(.2,.8,.2,1)}
@@ -84,7 +92,16 @@
     .btn svg{width:13px;height:13px}
     .pill{all:unset;cursor:pointer;display:flex;align-items:center;gap:7px;padding:7px 12px 7px 8px;background:var(--bg);border:1px solid var(--line);border-radius:99px;box-shadow:var(--shadow);font-weight:600;font-variant-numeric:tabular-nums;animation:pop .2s cubic-bezier(.22,1,.36,1);transition:transform .15s,box-shadow .15s}
     .pill:hover{transform:translateY(-1px);box-shadow:0 4px 16px rgba(0,0,0,.14)}
-    @media (prefers-reduced-motion:reduce){.card,.pill,.wrap{animation:none!important}}
+    .dock{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:7px;padding:10px 7px 10px 9px;background:var(--bg);border:1px solid var(--line);border-right:none;border-radius:14px 0 0 14px;box-shadow:var(--shadow);user-select:none;touch-action:none;animation:dockIn .22s cubic-bezier(.22,1,.36,1);transition:padding-right .18s cubic-bezier(.22,1,.36,1),box-shadow .18s}
+    .dock:hover{padding-right:13px;box-shadow:0 2px 4px rgba(0,0,0,.08),0 10px 28px rgba(0,0,0,.16)}
+    @keyframes dockIn{from{opacity:0;transform:translateX(14px)}to{opacity:1;transform:none}}
+    .dock-mark{display:flex;flex-direction:column;align-items:center;gap:4px}
+    .dock-mark .mark{width:16px;height:16px;border-radius:5px}
+    .dock-mark .mark svg{width:9.5px;height:9.5px}
+    .dock-lbl{writing-mode:vertical-rl;transform:rotate(180deg);font-size:10px;font-weight:600;letter-spacing:.05em;color:var(--mut);line-height:1}
+    .dock-badge{width:34px;height:34px;border-radius:99px;display:grid;place-items:center;background:var(--goodbg);color:var(--good)}
+    .dock-badge svg{width:15px;height:15px}
+    @media (prefers-reduced-motion:reduce){.card,.pill,.dock,.wrap{animation:none!important}}
     .pill .mark{width:20px;height:20px;border-radius:99px}
     .dot{width:7px;height:7px;border-radius:99px}
     .muted{color:var(--mut)}
@@ -128,9 +145,66 @@
     .swap-box .btns{margin-top:7px}
     .swap-box .btn{height:28px;font-size:11.5px}
     .spin{width:12px;height:12px;border:1.75px solid currentColor;border-right-color:transparent;border-radius:50%;display:inline-block;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:6px}
-    @keyframes sp{to{transform:rotate(360deg)}}
-  </style><div class="wrap" id="w"></div>`;
-  const W = root.getElementById('w');
+    @keyframes sp{to{transform:rotate(360deg)}}`;
+  const W = document.createElement('div');
+  W.className = 'wrap';
+  W.id = 'w';
+  root.append(baseStyle, W);
+
+  // Trusted-Types-safe HTML setter: uses native innerHTML when allowed, and falls back to pure DOM nodes on strict CSP sites (e.g. LinkedIn).
+  const SVG_TAGS = new Set(['svg', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'g']);
+  const VOID_TAGS = new Set(['br', 'hr', 'img', 'input', 'path', 'circle', 'rect', 'line']);
+  const decodeEnt = s => s.replace(/&(#x?[0-9a-f]+|amp|lt|gt|quot|#39|nbsp);/gi, (_, e) => {
+    const l = e.toLowerCase();
+    if (l === 'amp') return '&';
+    if (l === 'lt') return '<';
+    if (l === 'gt') return '>';
+    if (l === 'quot') return '"';
+    if (l === '#39') return "'";
+    if (l === 'nbsp') return '\u00a0';
+    if (l.startsWith('#x')) return String.fromCodePoint(parseInt(l.slice(2), 16));
+    if (l.startsWith('#')) return String.fromCodePoint(parseInt(l.slice(1), 10));
+    return _;
+  });
+  let ttBlocked = false;
+  function setHtml(el, html) {
+    if (!ttBlocked) {
+      try { el.innerHTML = html; return; }
+      catch { ttBlocked = true; }
+    }
+    const frag = document.createDocumentFragment();
+    const stack = [frag];
+    const tokRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^<>]*?)?)(\/?)>|([^<]+)/g;
+    let m;
+    while ((m = tokRe.exec(String(html || '')))) {
+      if (m[5] != null) {
+        stack[stack.length - 1].appendChild(document.createTextNode(decodeEnt(m[5])));
+        continue;
+      }
+      const closing = m[1] === '/';
+      const tag = m[2].toLowerCase();
+      const attrStr = m[3] || '';
+      const selfClose = m[4] === '/' || VOID_TAGS.has(tag);
+      if (closing) {
+        for (let i = stack.length - 1; i > 0; i--) {
+          if (stack[i].nodeName.toLowerCase() === tag) { stack.length = i; break; }
+        }
+        continue;
+      }
+      const inSvg = SVG_TAGS.has(tag) || stack[stack.length - 1].namespaceURI === 'http://www.w3.org/2000/svg';
+      const node = inSvg ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag);
+      const attrRe = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+      let am;
+      while ((am = attrRe.exec(attrStr))) {
+        const k = am[1];
+        const v = am[2] ?? am[3] ?? am[4] ?? '';
+        try { node.setAttribute(k, decodeEnt(v)); } catch {}
+      }
+      stack[stack.length - 1].appendChild(node);
+      if (!selfClose) stack.push(node);
+    }
+    el.replaceChildren(frag);
+  }
 
   const ICON = {
     mark: '<svg viewBox="0 0 24 24" fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
@@ -143,6 +217,29 @@
   const STATUS = { saved: 'Saved', applied: 'Applied', interview: 'Interviewing', offer: 'Offer', rejected: 'Rejected', ghosted: 'No response' };
   const ago = t => { const d = Math.max(0, Math.floor((Date.now() - t) / 864e5)); return d === 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`; };
   const tone = s => (s >= 75 ? ['var(--good)', 'var(--goodbg)'] : s >= 55 ? ['var(--warn)', 'var(--warnbg)'] : ['var(--bad)', 'var(--badbg)']);
+  function scoreRingSvg(score, fg, size = 36, sw = 3.2, showPct = true) {
+    const s = Math.max(0, Math.min(100, Math.round(Number(score) || 0)));
+    const r = (size - sw) / 2;
+    const c = 2 * Math.PI * r;
+    const off = c * (1 - s / 100);
+    const fs = size <= 36 ? 9.5 : 11.5;
+    return `<span class="ring" style="width:${size}px;height:${size}px">
+      <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true">
+        <circle class="rk" cx="${size / 2}" cy="${size / 2}" r="${r.toFixed(2)}" stroke-width="${sw}"/>
+        <circle class="rp" cx="${size / 2}" cy="${size / 2}" r="${r.toFixed(2)}" stroke-width="${sw}" stroke="${fg}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}"/>
+      </svg>
+      ${showPct ? `<span class="ring-val" style="font-size:${fs}px">${s}%</span>` : ''}
+    </span>`;
+  }
+  function renderDockTab({ score = null, fg = 'var(--good)', label = 'Shortlist', title = 'Shortlist', icon = null } = {}) {
+    const topVisual = score != null
+      ? scoreRingSvg(score, fg, 36, 3.2, true)
+      : `<span class="dock-badge">${icon || ICON.mark}</span>`;
+    return `<button class="dock" data-a="expand" title="${esc(title)}">
+      ${topVisual}
+      <span class="dock-mark"><span class="mark">${ICON.mark}</span><span class="dock-lbl">${esc(label)}</span></span>
+    </button>`;
+  }
 
   let dragging = false, didDrag = false;
   function clampXY(x, y) {
@@ -153,7 +250,38 @@
       y: Math.max(8, Math.min(window.innerHeight - h - 8, y)),
     };
   }
+  function clampDockY(y) {
+    const r = host.getBoundingClientRect();
+    const h = r.height || 108;
+    return Math.max(8, Math.min(Math.max(8, window.innerHeight - h - 8), y));
+  }
   function place() {
+    if (isDock()) {
+      if (isMinimized()) {
+        host.style.right = '0px';
+        host.style.left = 'auto';
+        host.style.bottom = 'auto';
+        host.style.top = typeof settings.dockY === 'number' ? clampDockY(settings.dockY) + 'px' : '42%';
+        return;
+      }
+      if (settings.widgetXY && typeof settings.widgetXY.x === 'number' && typeof settings.widgetXY.y === 'number') {
+        const { x, y } = clampXY(settings.widgetXY.x, settings.widgetXY.y);
+        host.style.top = y + 'px';
+        host.style.left = x + 'px';
+        host.style.bottom = 'auto';
+        host.style.right = 'auto';
+        return;
+      }
+      const r = host.getBoundingClientRect();
+      const h = r.height || 340;
+      const prefY = typeof settings.dockY === 'number' ? settings.dockY : Math.round(window.innerHeight * 0.16);
+      const y = Math.max(16, Math.min(Math.max(16, window.innerHeight - h - 16), prefY));
+      host.style.top = y + 'px';
+      host.style.right = '16px';
+      host.style.left = 'auto';
+      host.style.bottom = 'auto';
+      return;
+    }
     if (settings.widgetXY && typeof settings.widgetXY.x === 'number' && typeof settings.widgetXY.y === 'number') {
       const { x, y } = clampXY(settings.widgetXY.x, settings.widgetXY.y);
       host.style.top = y + 'px';
@@ -171,11 +299,12 @@
   function mount() { if (!host.isConnected) document.documentElement.appendChild(host); place(); }
   function hide() { host.remove(); state = null; }
 
-  // Drag the card (by its header) or minimized pill anywhere on screen and persist position.
+  // Drag the card (by its header), minimized pill anywhere on screen, or dock tab vertically along the right edge.
   root.addEventListener('pointerdown', e => {
     if (e.button !== 0 || e.target.closest('.ib')) return;
-    const handle = e.target.closest('.head, .pill');
+    const handle = e.target.closest('.head, .pill, .dock');
     if (!handle) return;
+    const isDockDrag = handle.classList.contains('dock');
     const startX = e.clientX, startY = e.clientY;
     const rect = host.getBoundingClientRect();
     const origX = rect.left, origY = rect.top;
@@ -184,6 +313,14 @@
       const dx = ev.clientX - startX, dy = ev.clientY - startY;
       if (!moved && Math.hypot(dx, dy) < 5) return;
       moved = true; dragging = true; didDrag = true;
+      if (isDockDrag) {
+        const y = clampDockY(origY + dy);
+        host.style.right = '0px';
+        host.style.left = 'auto';
+        host.style.bottom = 'auto';
+        host.style.top = y + 'px';
+        return;
+      }
       const { x, y } = clampXY(origX + dx, origY + dy);
       host.style.left = x + 'px';
       host.style.top = y + 'px';
@@ -195,18 +332,26 @@
       window.removeEventListener('pointerup', onUp);
       if (moved) {
         const r = host.getBoundingClientRect();
-        const xy = clampXY(r.left, r.top);
-        settings = { ...settings, widgetXY: xy };
-        chrome.storage.local.get('settings', ({ settings: s }) => {
-          chrome.storage.local.set({ settings: { ...(s || {}), widgetXY: xy } });
-        });
+        if (isDockDrag) {
+          const dockY = clampDockY(r.top);
+          settings = { ...settings, dockY };
+          chrome.storage.local.get('settings', ({ settings: s }) => {
+            chrome.storage.local.set({ settings: { ...(s || {}), dockY } });
+          });
+        } else {
+          const xy = clampXY(r.left, r.top);
+          settings = { ...settings, widgetXY: xy };
+          chrome.storage.local.get('settings', ({ settings: s }) => {
+            chrome.storage.local.set({ settings: { ...(s || {}), widgetXY: xy } });
+          });
+        }
         setTimeout(() => { dragging = false; didDrag = false; }, 60);
       }
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   });
-  window.addEventListener('resize', () => { if (host.isConnected && settings.widgetXY) place(); });
+  window.addEventListener('resize', () => { if (host.isConnected) place(); });
 
   let preferScore = false, dismissTailorSwap = false;
   function rerenderCurrent() {
@@ -239,39 +384,51 @@
     if (r.state === 'noresume') {
       state = r;
       if (minimized) {
-        W.innerHTML = `<button class="pill" data-a="expand" title="Shortlist — Add resume"><span class="mark">${ICON.mark}</span>Shortlist</button>`;
+        setHtml(W, isDock()
+          ? renderDockTab({ label: 'Shortlist', title: 'Shortlist — Add resume', icon: ICON.spark })
+          : `<button class="pill" data-a="expand" title="Shortlist — Add resume"><span class="mark">${ICON.mark}</span>Shortlist</button>`);
+        place();
         return;
       }
-      W.innerHTML = `<div class="card"><div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span><button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide">${ICON.x}</button></div>
+      setHtml(W, `<div class="card"><div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span><button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide">${ICON.x}</button></div>
         <div class="body"><div class="job">${esc(job.title)}</div><div class="sub">Job detected${job.company ? ' · ' + esc(job.company) : ''}</div>
         <p class="muted" style="margin-top:8px;font-size:12px">Add your resume once to see how well you match every job you open.</p>
-        <button class="btn" data-a="open">Add resume ${ICON.arrow}</button></div></div>`;
+        <button class="btn" data-a="open">Add resume ${ICON.arrow}</button></div></div>`);
+      requestAnimationFrame(() => { if (host.isConnected) place(); });
       return;
     }
     state = r;
     const [fg, bg] = tone(r.score);
     if (minimized) {
-      W.innerHTML = `<button class="pill" data-a="expand" title="Shortlist — ${esc(r.verdict)}"><span class="mark">${ICON.mark}</span>${r.score}%<span class="dot" style="background:${fg}"></span></button>`;
+      setHtml(W, isDock()
+        ? renderDockTab({ score: r.score, fg, label: 'Shortlist', title: `Shortlist — ${r.score}% · ${r.verdict}` })
+        : `<button class="pill" data-a="expand" title="Shortlist — ${esc(r.verdict)}"><span class="mark">${ICON.mark}</span>${r.score}%<span class="dot" style="background:${fg}"></span></button>`);
+      place();
       return;
     }
     const missing = r.missing.slice(0, 4);
     pageApplyAct = r.app?.status === 'applied' ? null : findApplyButton();
     const formPill = form ? `<button class="head-pill" data-a="show-form" style="color:var(--good);background:var(--goodbg)" title="Back to application autofill">Autofill</button>` : '';
-    W.innerHTML = `<div class="card">
+    setHtml(W, `<div class="card">
       <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span>${formPill}
         <button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide on this page">${ICON.x}</button></div>
       <div class="body">
-        <div class="score"><span class="num">${r.score}<small>%</small></span><span class="verdict" style="color:${fg};background:${bg}">${esc(r.verdict)}</span></div>
+        <div class="score">
+          ${scoreRingSvg(r.score, fg, 44, 4, false)}
+          <div class="score-meta"><span class="num">${r.score}<small>%</small></span><span class="verdict" style="color:${fg};background:${bg}">${esc(r.verdict)}</span></div>
+        </div>
         <div class="bar"><i style="width:${r.score}%;background:${fg}"></i></div>
         <div class="job" title="${esc(r.title)}">${esc(r.title)}</div>
         <div class="sub">${esc([r.company, r.yearsLine].filter(Boolean).join(' · '))}</div>
+        ${r.bestResume ? `<div class="row"><span>Auto-matched resume</span><b>${esc(r.bestResume)}</b></div>` : ''}
         ${r.mustTotal ? `<div class="row"><span>Must-have skills</span><b>${r.mustHave}/${r.mustTotal}</b></div>` : ''}
         ${missing.length ? `<div class="tags">${missing.map(m => `<span class="tag">${esc(m)}</span>`).join('')}${r.missing.length > 4 ? `<span class="tag" style="background:var(--soft);color:var(--mut)">+${r.missing.length - 4}</span>` : ''}</div>` : `<div class="row"><span>No must-have skills missing</span></div>`}
         ${pageApplyAct ? `<button class="btn em" data-a="apply-now" style="margin-top:10px">${ICON.bolt} ${esc(pageApplyAct.label)} &amp; Autofill ▶</button>` : ''}
         <div class="btns" style="${pageApplyAct ? 'margin-top:6px' : ''}"><button class="btn ai" data-a="ai">${ICON.spark} AI insights</button><button class="btn" data-a="open">Full report ${ICON.arrow}</button></div>
         <div class="track">${r.app && r.app.status !== 'saved' ? `<span class="ok">✓ ${r.app.status === 'applied' ? `Applied ${r.app.appliedAt ? ago(r.app.appliedAt) : ''}` : esc(STATUS[r.app.status] || r.app.status)}</span><button class="lnk" data-a="open">Update</button>` : `<button class="lnk" data-a="applied">✓ Mark as applied</button><span class="muted">tracks it &amp; reminds you in a week</span>`}</div>
         ${aiHtml ? `<div class="ai-box">${aiHtml}</div>` : ''}
-      </div></div>`;
+      </div></div>`);
+    requestAnimationFrame(() => { if (host.isConnected) place(); });
   }
 
   root.addEventListener('click', async e => {
@@ -392,7 +549,19 @@
     mount();
     if (isMinimized()) {
       const scoreBit = state?.score != null ? ` · ${state.score}%` : '';
-      W.innerHTML = `<button class="pill" data-a="expand" title="Shortlist — ${esc(KIND_TEXT[form.kind] || 'Autofill')}"><span class="mark">${ICON.mark}</span>Autofill${scoreBit}</button>`;
+      if (isDock()) {
+        const fg = state?.score != null ? tone(state.score)[0] : 'var(--good)';
+        setHtml(W, renderDockTab({
+          score: state?.score ?? null,
+          fg,
+          label: 'Autofill',
+          title: `Shortlist — ${KIND_TEXT[form.kind] || 'Autofill'}${scoreBit}`,
+          icon: ICON.bolt,
+        }));
+      } else {
+        setHtml(W, `<button class="pill" data-a="expand" title="Shortlist — ${esc(KIND_TEXT[form.kind] || 'Autofill')}"><span class="mark">${ICON.mark}</span>Autofill${scoreBit}</button>`);
+      }
+      place();
       return;
     }
     const offerSignup = form.kind === 'signin' && !form.account && !!form.signupAction;
@@ -444,7 +613,7 @@
       const [fg, bg] = tone(state.score);
       scorePill = `<button class="head-pill" data-a="show-score" style="color:${fg};background:${bg}" title="View job match score & AI insights">${state.score}% match</button>`;
     }
-    W.innerHTML = `<div class="card">
+    setHtml(W, `<div class="card">
       <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span>${scorePill}<button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide on this page">${ICON.x}</button></div>
       <div class="body">
         <div class="job">${esc(heading)}</div>
@@ -454,7 +623,8 @@
         ${mainBtns}
         ${renderCoverBox()}
         ${formNote ? `<div class="note">${formNote}</div>` : ''}
-      </div></div>`;
+      </div></div>`);
+    requestAnimationFrame(() => { if (host.isConnected) place(); });
   }
   async function runCoverLetter(userPrompt = '') {
     clState = { loading: true, msg: userPrompt ? 'Rewriting with your prompt…' : 'Writing cover letter for this role…' };
@@ -663,7 +833,7 @@
     if (!confirmNote) { t?.remove(); if (!state && !form) hide(); return; }
     mount();
     if (!t) { t = document.createElement('div'); t.id = 'confirm'; t.className = 'toast'; W.after(t); }
-    t.innerHTML = confirmNote;
+    setHtml(t, confirmNote);
   }
   async function checkConfirmation() {
     if (!alive || confirmedUrl === location.href || Date.now() - lastConfirmCheck < 1500) return;
@@ -734,16 +904,264 @@
   });
   setInterval(() => { if (alive && location.href !== lastUrl) { formSig = ''; formNote = ''; schedule(500); } }, 700);
   new MutationObserver(() => {
-    if (Date.now() < settleUntil) schedule(900);
+    if (Date.now() < settleUntil || JOB_BOARD.test(location.hostname)) schedule(800);
     if (!NON_JOB_HOST.test(location.hostname) || isMultiPurposeForm()) scheduleForm(900);
     setTimeout(checkConfirmation, 600);
   }).observe(document.documentElement, { childList: true, subtree: true });
-  // A job detected inside an iframe of this page, manual force-scan, or side panel open/close notifications.
-  chrome.runtime.onMessage.addListener(msg => {
+  /* ---------- Trusted-Types-safe DOM builders (zero innerHTML, works on LinkedIn strict CSP) ---------- */
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function mkSvg(d, opts = {}) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', opts.stroke || 'currentColor');
+    svg.setAttribute('stroke-width', opts.sw || '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    if (opts.join) svg.setAttribute('stroke-linejoin', opts.join);
+    const p = document.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+    return svg;
+  }
+  function mkEl(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+
+  /* ---------- In-page Resume Studio modal drawer (no new tab needed) ---------- */
+  let studioHost = null, studioEscHandler = null, studioMsgHandler = null, studioPrevTitle = null;
+  function restoreStudioTitle() {
+    if (studioPrevTitle !== null) {
+      document.title = studioPrevTitle;
+      studioPrevTitle = null;
+    }
+  }
+  function closeStudioOverlay() {
+    restoreStudioTitle();
+    if (studioEscHandler) { window.removeEventListener('keydown', studioEscHandler, true); studioEscHandler = null; }
+    if (studioMsgHandler) { window.removeEventListener('message', studioMsgHandler); studioMsgHandler = null; }
+    if (studioHost) { studioHost.remove(); studioHost = null; }
+  }
+  function openStudioOverlay(hash = '') {
+    closeStudioOverlay();
+    let url = '';
+    try { url = chrome.runtime.getURL('studio/studio.html' + (hash || '')); }
+    catch { alive = false; return; }
+    const h = document.createElement('shortlist-studio-modal');
+    h.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;display:block;';
+    if (settings.theme === 'light' || settings.theme === 'dark') h.dataset.theme = settings.theme;
+    const sr = h.attachShadow({ mode: 'open' });
+    const title = hash === '#letter' ? 'Cover Letter Studio' : 'Resume Studio';
+
+    const style = document.createElement('style');
+    style.textContent = `
+      :host{--bg:#fff;--fg:#0a0a0b;--mut:#6b6b74;--line:#e6e6ea;--soft:#f4f4f6}
+      @media (prefers-color-scheme:dark){:host(:not([data-theme=light])){--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25}}
+      :host([data-theme=dark]){--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25}
+      *{box-sizing:border-box;margin:0}
+      .bd{position:fixed;inset:0;background:rgba(9,9,11,.54);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:20px;animation:fade .18s ease-out;font:13px/1.4 "Shortlist Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--fg)}
+      @keyframes fade{from{opacity:0}to{opacity:1}}
+      .sh{width:min(95vw,1400px);height:min(93vh,960px);background:var(--bg);border:1px solid var(--line);border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.42),0 2px 10px rgba(0,0,0,.18);display:flex;flex-direction:column;overflow:hidden;animation:pop .22s cubic-bezier(.22,1,.36,1)}
+      @keyframes pop{from{opacity:0;transform:translateY(14px) scale(.985)}to{opacity:1;transform:none}}
+      .bar{height:44px;flex:none;display:flex;align-items:center;gap:10px;padding:0 12px 0 14px;background:var(--bg);border-bottom:1px solid var(--line);user-select:none}
+      .mark{width:20px;height:20px;border-radius:6px;background:var(--fg);display:grid;place-items:center;flex:none}
+      .mark svg{width:12px;height:12px;stroke:var(--bg)}
+      .ttl{font-weight:600;font-size:13px;letter-spacing:-.01em}
+      .hint{color:var(--mut);font-size:11.5px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .btn{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border-radius:7px;font-size:12px;font-weight:500;color:var(--fg);background:var(--soft);border:1px solid var(--line);transition:background .15s,opacity .15s}
+      .btn:hover{opacity:.85}
+      .x{all:unset;cursor:pointer;width:28px;height:28px;display:grid;place-items:center;border-radius:7px;color:var(--mut);transition:background .15s,color .15s}
+      .x:hover{background:var(--soft);color:var(--fg)}
+      .x svg{width:15px;height:15px}
+      iframe{width:100%;flex:1;border:0;display:block;background:var(--bg)}
+      @media (prefers-reduced-motion:reduce){.bd,.sh{animation:none!important}}`;
+    const bd = mkEl('div', 'bd');
+    const sh = mkEl('div', 'sh');
+    sh.setAttribute('role', 'dialog');
+    sh.setAttribute('aria-modal', 'true');
+    sh.setAttribute('aria-label', title);
+    const bar = mkEl('div', 'bar');
+    const mark = mkEl('span', 'mark');
+    mark.appendChild(mkSvg('M5 12.5l4.5 4.5L19 7.5', { stroke: 'var(--bg)', sw: '3.2', join: 'round' }));
+    const ttl = mkEl('span', 'ttl', title);
+    const hint = mkEl('span', 'hint', 'Editing right on this page · Esc to close');
+    const popout = mkEl('button', 'btn', '↗ Full tab');
+    popout.title = 'Open in full browser tab';
+    const closeBtn = mkEl('button', 'x');
+    closeBtn.title = 'Close (Esc)';
+    closeBtn.appendChild(mkSvg('M6 6l12 12M18 6L6 18'));
+    bar.append(mark, ttl, hint, popout, closeBtn);
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'frame';
+    iframe.allow = 'clipboard-read; clipboard-write; language-model; summarizer; proofreader';
+    iframe.src = url;
+
+    sh.append(bar, iframe);
+    bd.appendChild(sh);
+    sr.append(style, bd);
+
+    closeBtn.addEventListener('click', closeStudioOverlay);
+    bd.addEventListener('click', e => { if (e.target === bd) closeStudioOverlay(); });
+    popout.addEventListener('click', () => {
+      closeStudioOverlay();
+      send({ type: 'open-studio', newTab: true, hash });
+    });
+    studioMsgHandler = e => {
+      if (e.source !== iframe.contentWindow || !e.data) return;
+      if (e.data.type === 'shortlist-print-title' && typeof e.data.title === 'string' && e.data.title.trim()) {
+        if (studioPrevTitle === null) studioPrevTitle = document.title;
+        document.title = e.data.title.trim();
+      } else if (e.data.type === 'shortlist-print-done') {
+        restoreStudioTitle();
+      } else if (e.data.type === 'shortlist-studio-attach') {
+        closeStudioOverlay();
+        if (form) {
+          preferScore = false;
+          if (userMin) { userMin = false; sessionStorage.removeItem('shortlist-min'); }
+          runAutofill('✓ Tailored resume saved & attached · ', true);
+        } else {
+          confirmNote = '<span class="ok" style="color:var(--good);font-weight:600">✓ Tailored resume saved &amp; ready for autofill</span>';
+          renderConfirm();
+          setTimeout(() => {
+            if (confirmNote.includes('Tailored resume saved')) { confirmNote = ''; renderConfirm(); }
+          }, 4000);
+        }
+      }
+    };
+    window.addEventListener('message', studioMsgHandler);
+    studioEscHandler = e => { if (e.key === 'Escape') closeStudioOverlay(); };
+    window.addEventListener('keydown', studioEscHandler, true);
+    document.documentElement.appendChild(h);
+    studioHost = h;
+  }
+
+  /* ---------- In-page Right-Edge Slide-Over Panel Drawer (Jobright-style, no Chrome side panel window) ---------- */
+  let drawerHost = null, drawerEscHandler = null, drawerMsgHandler = null, drawerClosing = false;
+  function isDrawerOpen() { return !!drawerHost && !drawerClosing; }
+  function closePanelDrawer(silent = false) {
+    if (!drawerHost || drawerClosing) return;
+    drawerClosing = true;
+    if (!silent) { try { sessionStorage.removeItem('shortlist-drawer-open'); } catch {} }
+    if (drawerEscHandler) { window.removeEventListener('keydown', drawerEscHandler, true); drawerEscHandler = null; }
+    if (drawerMsgHandler) { window.removeEventListener('message', drawerMsgHandler); drawerMsgHandler = null; }
+    const shell = drawerHost.shadowRoot?.querySelector('.dr');
+    const finish = () => {
+      if (drawerHost) { drawerHost.remove(); drawerHost = null; }
+      drawerClosing = false;
+      host.style.display = '';
+      panelOpen = false;
+      expandedWhileOpen = false;
+      rerenderCurrent();
+    };
+    if (shell) {
+      shell.classList.add('out');
+      setTimeout(finish, 200);
+    } else {
+      finish();
+    }
+  }
+  function openPanelDrawer() {
+    if (isDrawerOpen()) return;
+    if (drawerHost) { drawerHost.remove(); drawerHost = null; drawerClosing = false; }
+    let url = '';
+    try { url = chrome.runtime.getURL('sidepanel/sidepanel.html?drawer=1'); }
+    catch { alive = false; return; }
+    try { sessionStorage.setItem('shortlist-drawer-open', '1'); } catch {}
+    const h = document.createElement('shortlist-panel-drawer');
+    h.style.cssText = 'all:initial;position:fixed;top:10px;right:10px;bottom:10px;z-index:2147483646;pointer-events:none;display:block;';
+    if (settings.theme === 'light' || settings.theme === 'dark') h.dataset.theme = settings.theme;
+    const sr = h.attachShadow({ mode: 'open' });
+
+    const style = document.createElement('style');
+    style.textContent = `
+      :host{--bg:#fff;--fg:#0a0a0b;--mut:#6b6b74;--line:#e6e6ea;--soft:#f4f4f6}
+      @media (prefers-color-scheme:dark){:host(:not([data-theme=light])){--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25}}
+      :host([data-theme=dark]){--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25}
+      *{box-sizing:border-box;margin:0}
+      .dr{pointer-events:auto;width:min(416px,calc(100vw - 20px));height:100%;background:var(--bg);border:1px solid var(--line);border-radius:16px;box-shadow:-10px 0 38px rgba(0,0,0,.18),0 2px 10px rgba(0,0,0,.08);display:flex;flex-direction:column;overflow:hidden;font:13px/1.4 "Shortlist Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--fg);transform:translateX(0);transition:transform .22s cubic-bezier(.22,1,.36,1),opacity .18s ease;animation:slIn .24s cubic-bezier(.22,1,.36,1)}
+      @keyframes slIn{from{opacity:0;transform:translateX(calc(100% + 24px))}to{opacity:1;transform:translateX(0)}}
+      .dr.out{opacity:0;transform:translateX(calc(100% + 24px))}
+      .bar{height:38px;flex:none;display:flex;align-items:center;gap:8px;padding:0 8px 0 12px;background:var(--bg);border-bottom:1px solid var(--line);user-select:none}
+      .mark{width:18px;height:18px;border-radius:5px;background:var(--fg);display:grid;place-items:center;flex:none}
+      .mark svg{width:11px;height:11px;stroke:var(--bg)}
+      .ttl{font-weight:600;font-size:12.5px;letter-spacing:-.01em;flex:1}
+      .btn{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border-radius:6px;font-size:11px;font-weight:500;color:var(--mut);background:var(--soft);border:1px solid var(--line);transition:color .15s,opacity .15s}
+      .btn:hover{color:var(--fg)}
+      .x{all:unset;cursor:pointer;width:26px;height:26px;display:grid;place-items:center;border-radius:6px;color:var(--mut);transition:background .15s,color .15s}
+      .x:hover{background:var(--soft);color:var(--fg)}
+      .x svg{width:14px;height:14px}
+      iframe{width:100%;flex:1;border:0;display:block;background:var(--bg)}
+      @media (prefers-reduced-motion:reduce){.dr{animation:none!important;transition:none!important}}`;
+    const dr = mkEl('div', 'dr');
+    dr.setAttribute('role', 'complementary');
+    dr.setAttribute('aria-label', 'Shortlist panel');
+    const bar = mkEl('div', 'bar');
+    const mark = mkEl('span', 'mark');
+    mark.appendChild(mkSvg('M5 12.5l4.5 4.5L19 7.5', { stroke: 'var(--bg)', sw: '3.2', join: 'round' }));
+    const ttl = mkEl('span', 'ttl', 'Shortlist');
+    const dockNative = mkEl('button', 'btn', '↗ Side panel');
+    dockNative.title = 'Open in Chrome Side Panel instead';
+    const closeBtn = mkEl('button', 'x');
+    closeBtn.title = 'Close (Esc)';
+    closeBtn.appendChild(mkSvg('M6 6l12 12M18 6L6 18'));
+    bar.append(mark, ttl, dockNative, closeBtn);
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'panelFrame';
+    iframe.allow = 'clipboard-read; clipboard-write; language-model; summarizer; proofreader';
+    iframe.src = url;
+
+    dr.append(bar, iframe);
+    sr.append(style, dr);
+
+    closeBtn.addEventListener('click', () => closePanelDrawer());
+    dockNative.addEventListener('click', () => {
+      closePanelDrawer();
+      send({ type: 'open-panel', native: true });
+    });
+    drawerMsgHandler = e => {
+      if (e.source !== iframe.contentWindow || !e.data) return;
+      if (e.data.type === 'shortlist-close-drawer') closePanelDrawer();
+    };
+    window.addEventListener('message', drawerMsgHandler);
+    drawerEscHandler = e => {
+      if (e.key === 'Escape' && !studioHost) closePanelDrawer();
+    };
+    window.addEventListener('keydown', drawerEscHandler, true);
+    document.documentElement.appendChild(h);
+    drawerHost = h;
+    panelOpen = true;
+    host.style.display = 'none';
+  }
+  function togglePanelDrawer() {
+    if (isDrawerOpen()) closePanelDrawer();
+    else openPanelDrawer();
+  }
+  // Keep drawer seamlessly open across same-origin multi-step ATS redirects.
+  try {
+    if (sessionStorage.getItem('shortlist-drawer-open') === '1') {
+      setTimeout(() => { if (alive && settings.panelMode !== 'sidepanel') openPanelDrawer(); }, 250);
+    }
+  } catch {}
+
+  // A job detected inside an iframe of this page, manual force-scan, studio drawer, in-page panel drawer, or side panel notifications.
+  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (!alive) return;
+    if (msg?.type === 'agent-capture-prep') {
+      if (drawerHost) drawerHost.style.visibility = msg.hide ? 'hidden' : '';
+      if (host) host.style.visibility = msg.hide ? 'hidden' : '';
+      reply?.({ ok: true });
+      return;
+    }
+    if (msg?.type === 'toggle-panel-drawer') { togglePanelDrawer(); reply?.({ ok: true, open: isDrawerOpen() }); return; }
+    if (msg?.type === 'open-panel-drawer') { openPanelDrawer(); reply?.({ ok: true, open: true }); return; }
+    if (msg?.type === 'open-studio-overlay') { openStudioOverlay(msg.hash || ''); reply?.({ ok: true }); return; }
     if (msg?.type === 'force-scan-form') { runForm(true); return; }
     if (msg?.type === 'panel-state') {
-      const next = !!msg.open;
+      const next = !!msg.open || isDrawerOpen();
       if (next !== panelOpen) {
         panelOpen = next;
         expandedWhileOpen = false;
@@ -756,7 +1174,15 @@
   });
   chrome.storage.onChanged.addListener((ch, area) => {
     if (area !== 'local' || !alive) return;
-    if (ch.settings) { settings = { ...settings, ...(ch.settings.newValue || {}) }; theme(); if (!settings.widget) hide(); else place(); }
-    if (ch.resume || ch.profile || ch.profileData || ch.tailored || ch.settings) { lastHash = ''; schedule(300); }
+    if (ch.settings) {
+      settings = { ...settings, ...(ch.settings.newValue || {}) };
+      theme();
+      if (drawerHost) {
+        if (settings.theme === 'light' || settings.theme === 'dark') drawerHost.dataset.theme = settings.theme;
+        else delete drawerHost.dataset.theme;
+      }
+      if (!settings.widget) hide(); else { rerenderCurrent(); place(); }
+    }
+    if (ch.resume || ch.resumes || ch.profile || ch.profileData || ch.tailored || ch.settings) { lastHash = ''; schedule(300); }
   });
 })();

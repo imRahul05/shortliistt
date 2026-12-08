@@ -1,31 +1,44 @@
-import { getState, save, addHistory, fileToDataURL } from '../lib/storage.js';
-import { analyzeJob, matchJob, effectiveProfile, isOwnContent, findSkills, experienceRanges, experienceIntervals, workText, candidateYears } from '../lib/matcher.js';
+import { getState, save, addHistory, fileToDataURL, DEFAULT_LOCAL_AI } from '../lib/storage.js';
+import { analyzeJob, matchJob, pickBestResume, allResumes, effectiveProfile, isOwnContent, findSkills, experienceRanges, experienceIntervals, workText, candidateYears } from '../lib/matcher.js';
 import { SKILLS, SKILL_BY_NAME } from '../lib/skills.js';
 import { extractResumeFile, cleanResumeText, stripRich } from '../lib/resume-parser.js';
 import { templateLetter, defaultLetterMeta, relevantEntries } from '../lib/letter.js';
 import { STATUSES, STATUS_LABEL, appKey, getApps, upsertApp, removeApp, dueFollowUps, agoText, toCSV } from '../lib/tracker.js';
 import { importGitHub, importLinkedIn, githubUsername, mergeList, KEYS, yearsFromWork, fmtYM, parseMonth } from '../lib/importers.js';
 import { parseResumeModel, modelToText, modelSections } from '../lib/resume-model.js';
-import { aiAvailability, AI_LABEL, aiInsights, aiAnswer, aiCoverLetter, downloadModel, aiParseResume, aiJobRequirements, summarizeJob } from '../lib/ai.js';
+import { getActiveAIEngine, AI_LABEL, aiInsights, aiAnswer, aiCoverLetter, downloadModel, aiParseResume, aiJobRequirements, summarizeJob } from '../lib/ai.js';
 import { $, $$, toast, md, download, busy, scoreClass, scoreColor, ICON, MARK, fmtMonths, fmtMonth } from '../lib/ui.js';
 import { escapeHtml as esc, debounce } from '../lib/text.js';
+import { queueStats, formatScheduleLabel, DEFAULT_SCHEDULE, normQueueUrl } from '../lib/queue.js';
 
 let S = await getState();
-let job = null, jobA = null, match = null, aiState = 'unsupported', currentTabId = null;
+let job = null, jobA = null, match = null, aiState = 'unsupported', aiEngine = null, currentTabId = null;
 const aiReqCache = new Map();
+
+const isDrawer = new URLSearchParams(location.search).get('drawer') === '1';
+if (isDrawer) {
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
+      try { window.parent.postMessage({ type: 'shortlist-close-drawer' }, '*'); } catch {}
+    }
+  });
+}
 
 /* ---------------- Side panel open/close presence port ---------------- */
 (async () => {
   try {
-    // Only report side-panel presence when actually inside the side panel (not when opened as a tab from a notification).
+    // Only report native side-panel presence when actually inside Chrome's side panel (not a tab or in-page drawer).
+    if (isDrawer) return;
     const asTab = await chrome.tabs.getCurrent().catch(() => null);
     if (asTab) return;
     const win = await chrome.windows.getCurrent().catch(() => null);
     if (win?.id == null) return;
+    const [tab] = await chrome.tabs.query({ active: true, windowId: win.id }).catch(() => []);
+    if (tab?.id == null) return;
     let panelPort = null;
     const connectPanel = () => {
       try {
-        panelPort = chrome.runtime.connect({ name: `sidepanel:${win.id}` });
+        panelPort = chrome.runtime.connect({ name: `sidepanel:${win.id}:${tab.id}` });
         panelPort.onDisconnect.addListener(() => {
           panelPort = null;
           // Reconnect if Chrome restarted the MV3 service worker while the panel remained open.
@@ -44,12 +57,14 @@ $$('[data-icon]').forEach(el => (el.innerHTML = ICON[el.dataset.icon] || ''));
 $$('[data-icon-l]').forEach(el => el.insertAdjacentHTML('afterbegin', ICON[el.dataset.iconL] || ''));
 
 /* ---------------- Collapsible cards ---------------- */
+const DEFAULT_COLLAPSED = new Set(['cBrief', 'aiReqCard', 'cFacts', 'cKw', 'cFix', 'importCard']);
 let collapsed = {};
 try { collapsed = JSON.parse(localStorage.getItem('sl-collapsed') || '{}'); } catch {}
 $$('.card.collapsible').forEach(card => {
   const h = card.querySelector(':scope > h3');
   h.insertAdjacentHTML('beforeend', `<span class="chev">${ICON.chevron}</span>`);
-  if (collapsed[card.id]) card.classList.add('collapsed');
+  const isCollapsed = card.id in collapsed ? !!collapsed[card.id] : DEFAULT_COLLAPSED.has(card.id);
+  if (isCollapsed) card.classList.add('collapsed');
   h.addEventListener('click', e => {
     if (e.target.closest('button')) return;
     card.classList.toggle('collapsed');
@@ -58,16 +73,42 @@ $$('.card.collapsible').forEach(card => {
   });
 });
 
-/* ---------------- Tabs ---------------- */
+/* ---------------- Tabs & Profile sub-nav ---------------- */
+function showProfileView(name) {
+  const valid = ['resumes', 'details', 'settings', 'data'].includes(name) ? name : 'resumes';
+  $$('.prof-subnav button[data-pview]').forEach(b => {
+    const active = b.dataset.pview === valid;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-selected', String(active));
+  });
+  $$('[data-pview-panel]').forEach(p => (p.hidden = p.dataset.pviewPanel !== valid));
+  try { sessionStorage.setItem('sl-pview', valid); } catch {}
+  if (valid === 'data' && typeof renderStorage === 'function') renderStorage();
+}
+$$('.prof-subnav button[data-pview]').forEach(b => b.addEventListener('click', () => showProfileView(b.dataset.pview)));
+try {
+  const savedPv = sessionStorage.getItem('sl-pview');
+  if (savedPv) showProfileView(savedPv);
+} catch {}
+
 function showTab(name) {
   $$('.seg button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   $$('main > section').forEach(s => (s.hidden = s.id !== `tab-${name}`));
-  if (name === 'apply') { autoLetter(); refreshForm(); }
+  if (name === 'apply') { autoLetter(); refreshForm(); refreshQueue(); }
+  if (name === 'agent') refreshAgent();
   if (name === 'tracker') renderTracker();
+  if (name === 'profile') {
+    if (!S.resume?.text) showProfileView('resumes');
+    renderProfileHero();
+  }
 }
 $$('.seg button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
 document.addEventListener('click', e => {
-  const g = e.target.closest('[data-goto]'); if (g) showTab(g.dataset.goto);
+  const g = e.target.closest('[data-goto]');
+  if (g) {
+    showTab(g.dataset.goto);
+    if (g.dataset.goto === 'profile' && g.dataset.pview) showProfileView(g.dataset.pview);
+  }
   const c = e.target.closest('[data-copy]'); if (c) navigator.clipboard.writeText($('#' + c.dataset.copy).value).then(() => toast('Copied'));
 });
 
@@ -77,21 +118,56 @@ const aiOn = () => aiState === 'available';
 
 /* ---------------- AI status ---------------- */
 async function refreshAI() {
-  aiState = S.settings.useAI ? await aiAvailability() : 'unsupported';
+  if (S.settings.useAI) {
+    aiEngine = await getActiveAIEngine();
+    aiState = aiEngine?.state || 'unsupported';
+  } else {
+    aiEngine = null;
+    aiState = 'unsupported';
+  }
   const pill = $('#aiPill');
-  pill.className = 'pill' + (aiOn() ? ' on' : aiState === 'downloadable' ? ' dl' : '');
-  $('.t', pill).textContent = !S.settings.useAI ? 'AI off' : aiOn() ? 'AI ready' : aiState === 'downloadable' ? 'Enable AI' : aiState === 'downloading' ? 'Downloading AI…' : 'No AI';
-  pill.title = AI_LABEL[aiState] || '';
+  const isLocal = aiEngine?.provider === 'local' && aiOn();
+  const hasCua = !!aiEngine?.cua?.available;
+  if (hasCua && aiEngine.provider === 'chrome' && aiOn()) {
+    pill.className = 'pill on';
+    $('.t', pill).textContent = `Nano + ${aiEngine.cua.label || 'Vision'}`;
+    pill.title = `Chrome Gemini Nano (text) + ${aiEngine.cua.model} (Visual Computer-Use at ${aiEngine.cua.baseUrl})`;
+  } else if (hasCua && aiEngine.provider !== 'local' && !aiOn()) {
+    pill.className = 'pill on';
+    $('.t', pill).textContent = aiEngine.cua.label || 'Vision';
+    pill.title = `Local Visual Computer-Use ready: ${aiEngine.cua.model} (${aiEngine.cua.baseUrl})`;
+  } else {
+    pill.className = 'pill' + (aiOn() ? ' on' : aiState === 'downloadable' ? ' dl' : '');
+    $('.t', pill).textContent = !S.settings.useAI ? 'AI off' : isLocal ? (aiEngine.label || 'Local AI') : aiOn() ? 'AI ready' : aiState === 'downloadable' ? 'Enable AI' : aiState === 'downloading' ? 'Downloading AI…' : 'No AI';
+    pill.title = isLocal ? `Local AI ready: ${aiEngine.model} (${aiEngine.baseUrl})` : (AI_LABEL[aiState] || '');
+  }
   $('#aiSetup').textContent = aiSetupHelp();
   const canAI = aiOn() || aiState === 'downloadable';
   $('#aiRow').hidden = !canAI;
   $('#aiInsightsBtn').lastChild.textContent = aiOn() ? ' Generate AI insights' : ' Enable AI to get insights';
   $('#clAiBtn').hidden = $('#qBtn').hidden = !aiOn();
+  updateSmartStepBtn();
+  updateAgentModelStatus();
   if (match) runBrief().finally(runAIRequirements);
 }
 function aiSetupHelp() {
   if (!S.settings.useAI) return 'Off. Matching is rule-based and works fully without AI.';
-  if (aiOn()) return 'Chrome’s built-in AI (Gemini Nano) is ready: insights, resume parsing, job summaries, rewrites, proofreading and cover letters. It runs on this device and is free.';
+  if (aiEngine?.provider === 'local' && aiOn()) {
+    return `Local AI active: ${aiEngine.model} at ${aiEngine.baseUrl}. 100% private on your machine — powers tailoring, insights, cover letters, inline drafts, and Smart Fill & Next.`;
+  }
+  if (aiOn()) {
+    if (aiEngine?.cua?.available) {
+      return `Chrome Gemini Nano handles text & writing; ${aiEngine.cua.model} at ${aiEngine.cua.baseUrl} powers Visual Step Computer-Use.`;
+    }
+    return 'Chrome’s built-in AI (Gemini Nano) is ready: insights, resume parsing, job summaries, rewrites, proofreading and cover letters. It runs on this device and is free.';
+  }
+  if (aiEngine?.cua?.available) {
+    const cuaNote = `Local Visual Computer-Use active: ${aiEngine.cua.model} at ${aiEngine.cua.baseUrl} powers Visual Step.`;
+    if (aiState === 'downloadable' || aiState === 'downloading') {
+      return `${cuaNote} Click “Enable AI” at the top to also download Chrome’s built-in Gemini Nano for text & writing.`;
+    }
+    return `${cuaNote} Matching, tailoring and autofill also work without Chrome’s built-in AI.`;
+  }
   if (aiState === 'downloadable' || aiState === 'downloading') return 'Click “Enable AI” at the top to let Chrome download its built-in model (Gemini Nano, about 4 GB, once; needs 22 GB free disk). Nothing downloads until you confirm.';
   return 'Chrome’s built-in AI isn’t available here (desktop Chrome 138+ with enough memory). Everything else works without it.';
 }
@@ -123,6 +199,7 @@ async function scan(manual = false) {
   if (!t || !/^https?:/.test(t.url || '')) return setNoJob();
   const btns = [$('#scanBtn'), $('#scanBtn2')];
   btns.forEach(b => b.disabled = true);
+  $('#tab-match')?.classList.add('scanning');
   try {
     // Same frames the on-page card looks at: the page itself, then embedded job boards (confident only).
     const frames = await chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, files: ['content/extract.js'] });
@@ -133,7 +210,10 @@ async function scan(manual = false) {
     if (own) return setNoJob(own === 'portfolio' ? 'This is your own portfolio, so there is no job to score here.' : own === 'profile' ? 'This is your own profile page, so there is no job to score here.' : 'This page looks like your own resume, so there is no job to score here.');
     setJob(result);
   } catch (e) { setNoJob(`This page can’t be read (${e.message}).`); }
-  finally { btns.forEach(b => b.disabled = false); }
+  finally {
+    $('#tab-match')?.classList.remove('scanning');
+    btns.forEach(b => b.disabled = false);
+  }
 }
 
 function showState(which) {
@@ -163,18 +243,25 @@ function setJob(j) {
   rescore();
 }
 
+let matchedResumeLabel = '';
 function rescore() {
   if (!jobA) return;
-  if (!S.resume?.text) { showState('needResume'); return; }
+  const pool = allResumes(S.resume, S.resumes);
+  if (!pool.length) { showState('needResume'); return; }
   const savedTailored = job?.url ? S.tailored?.[job.url] : null;
-  const resumeDoc = savedTailored
-    ? { text: modelToText(savedTailored), sections: modelSections(savedTailored), profile: prof() }
-    : { text: S.resume.text, sections: S.resume.sections, profile: prof() };
-  match = matchJob(jobA, resumeDoc);
+  matchedResumeLabel = '';
+  if (savedTailored) {
+    const resumeDoc = { text: modelToText(savedTailored), sections: modelSections(savedTailored), profile: prof() };
+    match = matchJob(jobA, resumeDoc);
+  } else {
+    const picked = pickBestResume(jobA, S.resume, S.resumes, S.profile, S.profileData, false);
+    match = picked.result;
+    if (pool.length > 1) matchedResumeLabel = picked.best.label;
+  }
   showState('job');
   renderMatch();
   renderTrackRow();
-  addHistory({ url: job.url, title: job.title, company: job.company, score: match.score }).then(renderHistory);
+  addHistory({ url: job.url, title: job.title, company: job.company, score: match.score, resumeLabel: matchedResumeLabel }).then(renderHistory);
   runBrief().finally(runAIRequirements);
   if (!$('#tab-apply').hidden) autoLetter();
   maybePending();
@@ -184,6 +271,9 @@ function rescore() {
 const pct = v => (v == null ? '–' : Math.round(v * 100));
 const STATUS = { matched: 'check', implied: 'implied', related: 'partial', missing: 'x' };
 
+const RING_C = 2 * Math.PI * 28;
+const ringColor = s => (s >= 75 ? '#10b981' : s >= 55 ? '#f59e0b' : '#f43f5e');
+
 function renderMatch() {
   const m = match;
   const [fg, bg] = tone(m.score);
@@ -192,9 +282,29 @@ function renderMatch() {
   const must = m.skills.filter(s => s.importance === 'must' && !s.generic);
   const mustHave = must.filter(s => s.status === 'matched' || s.status === 'implied').length;
   const y = m.years;
-  $('#scoreSub').textContent = [must.length ? `${mustHave} of ${must.length} must-haves` : '', y.required != null ? `${y.candidate} of ${y.required}+ yrs` : ''].filter(Boolean).join(' · ') || 'Based on skills and keywords';
-  const meter = $('#meter'); meter.style.background = fg; meter.style.width = '0';
-  requestAnimationFrame(() => requestAnimationFrame(() => (meter.style.width = m.score + '%')));
+  $('#scoreSub').textContent = [matchedResumeLabel ? `Resume: ${matchedResumeLabel}` : '', must.length ? `${mustHave} of ${must.length} must-haves` : '', y.required != null ? `${y.candidate} of ${y.required}+ yrs` : ''].filter(Boolean).join(' · ') || 'Based on skills and keywords';
+
+  const ring = $('#scoreRing');
+  if (ring) {
+    ring.style.stroke = ringColor(m.score);
+    ring.style.strokeDasharray = RING_C.toFixed(2);
+    ring.style.strokeDashoffset = RING_C.toFixed(2);
+    const targetOffset = RING_C * (1 - Math.max(0, Math.min(100, m.score)) / 100);
+    requestAnimationFrame(() => requestAnimationFrame(() => (ring.style.strokeDashoffset = targetOffset.toFixed(2))));
+  }
+
+  const gaps = m.skills
+    .filter(s => s.status === 'missing' && (s.importance === 'must' || s.importance === 'important') && !s.generic)
+    .sort((a, b) => (a.importance === 'must' ? 0 : 1) - (b.importance === 'must' ? 0 : 1))
+    .slice(0, 5);
+  const qg = $('#quickGaps');
+  if (qg) {
+    qg.hidden = !gaps.length;
+    qg.innerHTML = gaps.length
+      ? `<span class="qg-lbl">Top gaps</span>${gaps.map(s => `<button type="button" class="qg-chip ${s.importance === 'important' ? 'imp' : ''}" data-skill="${esc(s.name)}" title="Jump to ${esc(s.name)} in Requirements">${esc(s.name)}</button>`).join('')}`
+      : '';
+  }
+
   $('#bars').innerHTML = [['Skills', m.parts.skills], ['Experience', m.parts.experience], ['Keywords', m.parts.keywords], ['Title', m.parts.title], ['Education', m.parts.education]]
     .map(([k, val]) => `<div class="bar ${val == null ? 'na' : ''}"><span>${k}</span><div class="track"><div class="fill" style="width:${val == null ? 0 : pct(val)}%"></div></div><b>${pct(val)}</b></div>`).join('');
 
@@ -224,6 +334,7 @@ function renderMatch() {
   $('#kwCount').textContent = m.keywords.length ? `${found}/${m.keywords.length}` : '';
   $('#keywords').innerHTML = m.keywords.length ? m.keywords.map(k => `<span class="chip ${k.found ? 'kw-found' : 'kw-missing'}" title="${k.n}× in the job">${esc(k.word)}</span>`).join('') : '<span class="muted small">No repeated keywords.</span>';
   $('#sugs').innerHTML = m.suggestions.map(s => `<li class="${s.level}">${esc(s.text)}</li>`).join('') || '<li class="tip">Nothing major to fix.</li>';
+  updateMatchQueueBtn();
 }
 const fact = (k, v) => `<div class="fact"><span class="k">${k}</span><span class="v">${v}</span></div>`;
 
@@ -233,6 +344,25 @@ function reqRow(r, hidden) {
     <span class="ic">${ICON[STATUS[r.status]]}</span><span class="nm">${esc(r.name)}</span><span class="note">${esc(note)}</span>
     ${r.status === 'missing' ? '<button class="btn ghost small have" title="Add to your skills">I have this</button>' : ''}</div>`;
 }
+
+$('#quickGaps')?.addEventListener('click', e => {
+  const chip = e.target.closest('.qg-chip[data-skill]'); if (!chip) return;
+  const reqCard = $('#cReq');
+  if (reqCard?.classList.contains('collapsed')) {
+    reqCard.classList.remove('collapsed');
+    collapsed.cReq = false;
+    try { localStorage.setItem('sl-collapsed', JSON.stringify(collapsed)); } catch {}
+  }
+  const row = $$('#skillGroups .req').find(el => el.dataset.skill === chip.dataset.skill);
+  if (row) {
+    if (row.hidden) {
+      const g = row.closest('.group');
+      $$('[data-extra]', g).forEach(x => (x.hidden = false));
+      $('[data-more]', g)?.remove();
+    }
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+});
 
 $('#skillGroups').addEventListener('click', async e => {
   if (e.target.closest('[data-more]')) {
@@ -249,7 +379,7 @@ const briefCache = new Map();
 /** Key points of the job, on click (Chrome Summarizer API, or the Prompt API as a fallback). Cached per job. */
 async function runBrief(force = false) {
   const card = $('#cBrief'), btn = $('#briefBtn'), out = $('#brief');
-  if (!aiOn() || !jobA) { card.hidden = true; return; }
+  if (!aiOn() || !job || !jobA) { card.hidden = true; return; }
   const key = job.url + '|' + jobA.text.length;
   card.hidden = false;
   let r = briefCache.get(key);
@@ -270,7 +400,7 @@ $('#briefBtn').addEventListener('click', () => runBrief(true));
 
 async function runAIRequirements() {
   const card = $('#aiReqCard');
-  if (!aiOn() || !jobA || !S.resume?.text) { card.hidden = true; return; }
+  if (!aiOn() || !job || !jobA || !S.resume?.text) { card.hidden = true; return; }
   card.hidden = false;
   const key = job.url + '|' + jobA.text.length;
   const out = $('#aiReq');
@@ -280,7 +410,7 @@ async function runAIRequirements() {
     $('#aiReqCount').textContent = '';
     try { data = await aiJobRequirements(jobA); aiReqCache.set(key, data); }
     catch (e) { out.textContent = 'AI could not read this job: ' + e.message; return; }
-    if (job.url + '|' + jobA.text.length !== key) return;
+    if (job?.url + '|' + jobA?.text.length !== key) return;
   }
   const text = (S.resume.text + ' ' + (S.profile.extraSkills || '') + ' ' + (S.resume.detected?.aiSkills || []).join(' ')).toLowerCase();
   const inResume = phrase => {
@@ -352,12 +482,222 @@ $('#aiInsightsBtn').addEventListener('click', () => runInsights($('#aiCustomProm
 $('#aiRerunBtn').addEventListener('click', () => runInsights($('#aiCustomPrompt').value.trim()));
 $('#aiCustomPrompt').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runInsights($('#aiCustomPrompt').value.trim()); } });
 
+async function openStudio(hash = '') {
+  const t = await activeTab();
+  chrome.runtime.sendMessage({ type: 'open-studio', tabId: t?.id, hash }).catch(() => {
+    chrome.tabs.create({ url: chrome.runtime.getURL('studio/studio.html' + hash) });
+  });
+}
+
 $('#tailorBtn').addEventListener('click', async () => {
   await save({ currentJob: job });
-  chrome.tabs.create({ url: chrome.runtime.getURL('studio/studio.html') });
+  openStudio('');
 });
 
 /* ---------------- Apply tab ---------------- */
+/* ---------------- Apply Queue & Guided Autopilot ---------------- */
+let queueRunner = null;
+const QUEUE_STATUS_LABEL = { queued: 'Queued', in_progress: 'Active', done: 'Applied', skipped: 'Skipped' };
+
+function updateMatchQueueBtn() {
+  const btn = $('#trackQueueBtn');
+  if (btn) {
+    const id = job?.url ? normQueueUrl(job.url) : '';
+    const item = id ? (S.applyQueue || []).find(x => x.id === id) : null;
+    const queued = !!item && item.status !== 'skipped';
+    btn.textContent = item?.status === 'done' ? '✓ Applied' : queued ? '✓ Queued' : '+ Queue';
+    btn.classList.toggle('is-queued', queued);
+    btn.disabled = !job?.url;
+  }
+  const addCur = $('#qAddCurBtn');
+  if (addCur) addCur.disabled = !job?.url;
+}
+
+async function refreshQueue() {
+  const r = await chrome.runtime.sendMessage({ type: 'queue-get' }).catch(() => null);
+  if (r && (Array.isArray(r.queue) || r.runner !== undefined)) {
+    if (Array.isArray(r.queue)) S.applyQueue = r.queue;
+    queueRunner = r.runner || null;
+  } else {
+    const [{ applyQueue = [] }, { queueRunner: sr = null }] = await Promise.all([
+      chrome.storage.local.get('applyQueue').catch(() => ({})),
+      chrome.storage.session.get('queueRunner').catch(() => ({})),
+    ]);
+    S.applyQueue = Array.isArray(applyQueue) ? applyQueue : [];
+    queueRunner = sr || null;
+  }
+  renderQueue();
+  updateMatchQueueBtn();
+}
+
+function renderQueue() {
+  const list = Array.isArray(S.applyQueue) ? S.applyQueue : [];
+  const st = queueStats(list);
+  const countEl = $('#queueCount');
+  if (countEl) countEl.textContent = st.total ? (st.remaining ? `${st.remaining} left` : `${st.done} done`) : '';
+
+  const isRunning = !!queueRunner?.active;
+  const runBox = $('#queueRunnerBox');
+  if (runBox) {
+    runBox.hidden = !isRunning;
+    if (isRunning) {
+      const curItem = list.find(x => x.id === queueRunner.currentId) || list.find(x => x.status === 'in_progress');
+      const total = Math.max(1, queueRunner.total || st.total || 1);
+      const finished = st.done + st.skipped;
+      const stepNum = Math.min(total, finished + 1);
+      const pctVal = Math.round((finished / total) * 100);
+      $('#qRunLabel').textContent = `Autopilot · ${stepNum} of ${total}`;
+      $('#qRunPct').textContent = `${pctVal}%`;
+      $('#qRunBarFill').style.width = `${pctVal}%`;
+      $('#qRunJob').textContent = curItem
+        ? [curItem.title, curItem.company].filter(Boolean).join(' · ')
+        : (queueRunner.currentTitle || 'Opening next job…');
+    }
+  }
+
+  const startBtn = $('#qStartBtn');
+  if (startBtn) {
+    startBtn.hidden = isRunning;
+    startBtn.disabled = st.remaining === 0;
+  }
+  const addCur = $('#qAddCurBtn');
+  if (addCur) addCur.disabled = !job?.url;
+  const clearBtn = $('#qClearDoneBtn');
+  if (clearBtn) clearBtn.hidden = (st.done + st.skipped) === 0;
+
+  const listEl = $('#queueList');
+  if (!listEl) return;
+  if (!list.length) {
+    listEl.innerHTML = '<div class="queue-empty muted small">Queue jobs from LinkedIn, Indeed, or Naukri search lists, then run them one-by-one with Guided Autopilot.</div>';
+    return;
+  }
+  listEl.innerHTML = list.map(item => {
+    const isAct = item.status === 'in_progress' || (isRunning && item.id === queueRunner?.currentId);
+    const scCls = item.score != null ? scoreClass(item.score) : '';
+    const status = item.status || 'queued';
+    return `<div class="queue-item ${esc(status)}${isAct ? ' active' : ''}" data-qid="${esc(item.id)}">
+      <span class="q-sc ${scCls}">${item.score != null ? item.score : '–'}</span>
+      <button type="button" class="q-main" data-qopen="${esc(item.url)}" title="Open job in active tab">
+        <span class="q-title">${esc(item.title || item.url)}</span>
+        ${item.company ? `<span class="q-sub">${esc(item.company)}</span>` : ''}
+      </button>
+      <span class="q-st ${esc(status)}">${QUEUE_STATUS_LABEL[status] || 'Queued'}</span>
+      <button type="button" class="q-del" data-qdel="${esc(item.id)}" title="Remove from queue">×</button>
+    </div>`;
+  }).join('');
+}
+
+async function addCurrentJobToQueue() {
+  if (!job?.url) return toast('Open a job posting first');
+  const r = await chrome.runtime.sendMessage({
+    type: 'queue-add',
+    items: [{ url: job.url, title: job.title, company: job.company, score: match?.score ?? null }],
+  }).catch(() => null);
+  if (r?.queue) S.applyQueue = r.queue;
+  else await refreshQueue();
+  renderQueue();
+  updateMatchQueueBtn();
+  toast(r?.added ? 'Added to Apply Queue' : 'Already in Apply Queue');
+}
+
+$('#trackQueueBtn')?.addEventListener('click', addCurrentJobToQueue);
+$('#qAddCurBtn')?.addEventListener('click', addCurrentJobToQueue);
+
+$('#queueBulkBtn')?.addEventListener('click', async () => {
+  const t = await activeTab();
+  if (!t || !/^https?:/.test(t.url || '')) return toast('Open a job search page first');
+  const btn = $('#queueBulkBtn');
+  busy(btn, true, 'Scanning…');
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'queue-bulk-from-tab', tabId: t.id, minScore: 75 });
+    if (r?.queue) S.applyQueue = r.queue;
+    else await refreshQueue();
+    renderQueue();
+    updateMatchQueueBtn();
+    if (r?.added > 0) toast(`Added ${r.added} matching job${r.added === 1 ? '' : 's'} to Apply Queue`);
+    else if (r?.error) toast(r.error, 3500);
+    else toast('No new 75%+ matching jobs found on this page');
+  } catch (e) {
+    toast(e.message || 'Could not scan this page', 3500);
+  } finally {
+    busy(btn, false);
+  }
+});
+
+$('#qStartBtn')?.addEventListener('click', async () => {
+  const t = await activeTab();
+  const btn = $('#qStartBtn');
+  busy(btn, true, 'Starting…');
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'queue-start', tabId: t?.id });
+    if (r?.queue) S.applyQueue = r.queue;
+    if (r?.runner !== undefined) queueRunner = r.runner;
+    await refreshQueue();
+    if (r?.ok === false && r?.error) toast(r.error, 3500);
+    else if (r?.done) toast('All queued jobs are already done');
+    else toast('Autopilot started — opening first job');
+  } catch (e) {
+    toast(e.message || 'Could not start queue', 3500);
+  } finally {
+    busy(btn, false);
+  }
+});
+
+$('#qClearDoneBtn')?.addEventListener('click', async () => {
+  const r = await chrome.runtime.sendMessage({ type: 'queue-update', action: 'clear-done' }).catch(() => null);
+  if (r?.queue) S.applyQueue = r.queue;
+  else await refreshQueue();
+  renderQueue();
+  updateMatchQueueBtn();
+  toast('Cleared finished jobs');
+});
+
+async function advanceQueue(outcome) {
+  const t = await activeTab();
+  const btn = outcome === 'done' ? $('#qNextDone') : $('#qNextSkip');
+  busy(btn, true, outcome === 'done' ? 'Advancing…' : 'Skipping…');
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'queue-next', skip: outcome === 'skipped', tabId: t?.id });
+    if (r?.queue) S.applyQueue = r.queue;
+    if (r?.runner !== undefined) queueRunner = r.runner;
+    await refreshQueue();
+    if (r?.finished) toast(outcome === 'done' ? 'Apply Queue complete! Great work.' : 'Reached the end of your Apply Queue');
+  } catch (e) {
+    toast(e.message || 'Could not advance queue', 3500);
+  } finally {
+    busy(btn, false);
+  }
+}
+$('#qNextDone')?.addEventListener('click', () => advanceQueue('done'));
+$('#qNextSkip')?.addEventListener('click', () => advanceQueue('skipped'));
+
+$('#qStopBtn')?.addEventListener('click', async () => {
+  const r = await chrome.runtime.sendMessage({ type: 'queue-stop' }).catch(() => null);
+  if (r?.queue) S.applyQueue = r.queue;
+  queueRunner = null;
+  await refreshQueue();
+  toast('Autopilot paused');
+});
+
+$('#queueList')?.addEventListener('click', async e => {
+  const del = e.target.closest('[data-qdel]');
+  if (del) {
+    const r = await chrome.runtime.sendMessage({ type: 'queue-update', action: 'remove', id: del.dataset.qdel }).catch(() => null);
+    if (r?.queue) S.applyQueue = r.queue;
+    else await refreshQueue();
+    renderQueue();
+    updateMatchQueueBtn();
+    return;
+  }
+  const open = e.target.closest('[data-qopen]');
+  if (!open) return;
+  const url = open.dataset.qopen;
+  if (!url) return;
+  const t = await activeTab();
+  if (t?.id != null) await chrome.tabs.update(t.id, { url }).catch(() => chrome.tabs.create({ url }));
+  else await chrome.tabs.create({ url });
+});
+
 /* ---------------- Apply: form detection, autofill (incl. account creation), page buttons ---------------- */
 let formScan = null, afAutoActive = false, lastAutoFillSig = '';
 const afSelected = new Map(); // fieldId -> boolean
@@ -483,6 +823,36 @@ $('#jrNextBtn').addEventListener('click', async () => {
   setTimeout(refreshForm, 1200);
 });
 
+function updateSmartStepBtn() {
+  const btn = $('#smartStepBtn');
+  if (btn) {
+    const show = !!(formScan && formScan.kind !== 'none' && aiOn());
+    btn.hidden = !show;
+    if (!btn.dataset.busy) {
+      const label = (aiEngine?.provider === 'local' && aiEngine.label)
+        ? `Smart Fill & Next (${aiEngine.label})`
+        : 'Smart Fill & Next (AI)';
+      if (btn.lastChild && btn.lastChild.nodeType === Node.TEXT_NODE) {
+        btn.lastChild.textContent = ' ' + label;
+      } else {
+        btn.textContent = label;
+      }
+    }
+  }
+  const vbtn = $('#visualStepBtn');
+  if (vbtn) {
+    vbtn.hidden = !aiEngine?.cua?.available;
+    if (!vbtn.dataset.busy) {
+      const vLabel = `Visual Step (${aiEngine?.cua?.label || 'Vision'})`;
+      if (vbtn.lastChild && vbtn.lastChild.nodeType === Node.TEXT_NODE) {
+        vbtn.lastChild.textContent = ' ' + vLabel;
+      } else {
+        vbtn.textContent = vLabel;
+      }
+    }
+  }
+}
+
 function renderForm() {
   const f = formScan || { kind: 'none', actions: [], fields: [] };
   const [title, hint, btn] = KIND[f.kind] || KIND.none;
@@ -510,6 +880,7 @@ function renderForm() {
   const selCount = fields.filter(fld => afSelected.get(fld.id) ?? fld.checked).length;
   b.lastChild.textContent = ' ' + (offerSignup ? 'Create account & autofill' : f.kind === 'application' && fields.length ? `Autofill ${selCount} field${selCount === 1 ? '' : 's'}` : btn);
   b.disabled = !offerSignup && (f.kind === 'none' || (fields.length > 0 && selCount === 0));
+  updateSmartStepBtn();
   const acts = f.actions || [];
   $('#pageActionsWrap').hidden = !acts.length;
   $('#pageActions').innerHTML = acts.slice(0, 6).map((a, i) => `<button class="btn small ${a.primary && i === acts.findIndex(x => x.primary) ? 'primary' : ''}" data-key="${esc(a.key)}" data-frame="${a.frameId}">${esc(a.label)}</button>`).join('');
@@ -537,7 +908,7 @@ $('#afQuickTailorBtn').addEventListener('click', async () => {
   }
 });
 $('#afPreviewResumeBtn').addEventListener('click', () => {
-  chrome.tabs.create({ url: chrome.runtime.getURL('studio/studio.html') });
+  openStudio('');
 });
 
 $('#afAll').addEventListener('change', e => {
@@ -634,6 +1005,91 @@ async function runPanelAutofill(isAuto = false) {
   refreshForm();
 }
 $('#autofillBtn').addEventListener('click', () => runPanelAutofill(false));
+$('#smartStepBtn')?.addEventListener('click', async () => {
+  if (afFilling) return;
+  const t = await activeTab();
+  if (!t || !/^https?:/.test(t.url || '')) return toast('Open an application form first');
+  afFilling = true;
+  const btn = $('#smartStepBtn');
+  const note = $('#autofillStatus');
+  busy(btn, true, 'Smart filling…');
+  let didAdvance = false;
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'smart-step', tabId: t.id });
+    if (!r || r.ok === false || r.error) throw new Error(r?.error || 'Smart Fill failed');
+    const filledCount = r.filled ?? r.fill?.filled ?? 0;
+    const aiMappedCount = r.aiMapped ?? r.aiFilled ?? r.aiCount ?? 0;
+    const attached = r.attached ?? r.fill?.attached ?? 0;
+    const fieldsList = r.fields || r.fill?.fields || [];
+    for (const rf of fieldsList) {
+      if (rf.id) afStatus.set(rf.id, rf.status || 'filled');
+    }
+    const bits = [];
+    if (filledCount) bits.push(`${filledCount} field${filledCount === 1 ? '' : 's'} filled`);
+    if (aiMappedCount) bits.push(`${aiMappedCount} AI-mapped`);
+    if (attached) bits.push('resume attached');
+    let html = esc(bits.length ? bits.join(' · ') : (r.message || 'Checked page fields')) + '.';
+    if (r.advanced) {
+      didAdvance = true;
+      const actLabel = r.clickedLabel || r.nextAction?.label || r.actionLabel || 'Next';
+      html += ` Advanced via <b style="color:inherit">${esc(actLabel)}</b>.`;
+    } else if (r.pausedAtSubmit || r.isSubmit || r.submitAction) {
+      const subLabel = r.submitLabel || r.submitAction?.label || 'Submit';
+      html += ` <b>Paused at final ${esc(subLabel)} — review and submit when ready.</b>`;
+    } else if (r.terms) {
+      html += ' <b>Tick the terms/consent checkbox on the page yourself.</b>';
+    }
+    note.innerHTML = html;
+    note.hidden = false;
+  } catch (e) {
+    note.textContent = e.message || 'Smart Fill failed';
+    note.hidden = false;
+  } finally {
+    busy(btn, false);
+    afFilling = false;
+    updateSmartStepBtn();
+    renderFieldChecklist();
+    if (didAdvance) setTimeout(refreshForm, 1200);
+    else refreshForm();
+  }
+});
+let visualHistory = [], visualHistoryUrl = '';
+$('#visualStepBtn')?.addEventListener('click', async () => {
+  if (afFilling) return;
+  const t = await activeTab();
+  if (!t || !/^https?:/.test(t.url || '')) return toast('Open a job portal page first');
+  if (t.url !== visualHistoryUrl) {
+    visualHistory = [];
+    visualHistoryUrl = t.url || '';
+  }
+  afFilling = true;
+  const btn = $('#visualStepBtn');
+  const note = $('#autofillStatus');
+  busy(btn, true, 'Looking at page…');
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'visual-step', tabId: t.id, history: visualHistory.slice(-6) });
+    if (!r || r.ok === false || r.error) throw new Error(r?.error || 'Visual Step failed');
+    note.hidden = false;
+    if (r.pausedForSubmit || r.action === 'pause_for_user') {
+      note.textContent = `⏸ ${r.reason || 'Paused for your review.'}`;
+    } else if (r.action === 'done') {
+      note.textContent = `✓ ${r.reason || 'Visual step completed.'}`;
+    } else {
+      note.textContent = `👁 ${r.action}${r.target ? ` “${r.target}”` : ''}${r.thought ? ` — ${r.thought.slice(0, 110)}` : ''}`;
+      const summary = `${r.action}${r.target ? ` "${r.target}"` : ''}${r.value ? ` = "${String(r.value).slice(0, 40)}"` : ''}`;
+      visualHistory.push(summary);
+      if (visualHistory.length > 12) visualHistory = visualHistory.slice(-12);
+      setTimeout(() => refreshForm(), 700);
+    }
+  } catch (e) {
+    note.textContent = e.message || 'Visual Step failed';
+    note.hidden = false;
+  } finally {
+    busy(btn, false);
+    afFilling = false;
+    updateSmartStepBtn();
+  }
+});
 $('#pageActions').addEventListener('click', async e => {
   const b = e.target.closest('button[data-key]'); if (!b || !formScan?.tabId) return;
   afAutoActive = !!$('#afAutoNext')?.checked;
@@ -716,7 +1172,7 @@ $('#clAiBtn').addEventListener('click', async () => {
 $('#clStudio').addEventListener('click', async () => {
   if (!job) return toast('Open a job first');
   await saveLetter(); await save({ currentJob: job });
-  chrome.tabs.create({ url: chrome.runtime.getURL('studio/studio.html#letter') });
+  openStudio('#letter');
 });
 
 async function renderHistory() {
@@ -724,25 +1180,268 @@ async function renderHistory() {
   $('#history').innerHTML = history.slice(0, 20).map(h => `<li><span class="sc ${scoreClass(h.score)}">${h.score}</span><div class="meta"><a href="${esc(h.url)}" target="_blank">${esc(h.title || h.url)}</a><div class="muted small">${esc(h.company || '')}${h.company ? ' · ' : ''}${new Date(h.at).toLocaleDateString()}</div></div></li>`).join('') || '<li class="muted small">Jobs you open appear here.</li>';
 }
 
-/* ---------------- Profile: resume ---------------- */
+/* ---------------- Computer-Use Agent tab ---------------- */
+function updateAgentModelStatus() {
+  const badge = $('#agentModelBadge');
+  const hint = $('#agentHint');
+  if (!badge || !hint) return;
+  const cua = aiEngine?.cua;
+  if (cua?.available) {
+    const name = cua.label || cua.model || 'Vision ready';
+    badge.textContent = name;
+    hint.textContent = `Connected to ${name} at ${cua.baseUrl || 'http://127.0.0.1:8080/v1'}. Describe a task below and the agent will navigate, click, and type locally.`;
+  } else {
+    badge.textContent = 'Offline';
+    hint.textContent = 'No local vision server detected. Start mlx_vlm.server on 127.0.0.1:8080 (e.g. Fara1.5-9B) to run local browser tasks.';
+  }
+}
+
+function agentPresetPrompt(kind) {
+  const role = (S.profile?.targetTitle || job?.title || 'Senior Software Engineer').trim();
+  const loc = (S.profile?.location || '').trim();
+  const company = (job?.company || '').trim();
+  if (kind === 'search') {
+    return `Go to LinkedIn Jobs, search for "${role}"${loc ? ` in ${loc}` : ''}, and open the best matching job with Easy Apply.`;
+  }
+  if (kind === 'fill') {
+    const roleBit = job?.title ? ` for ${job.title}${company ? ` at ${company}` : ''}` : '';
+    return `Fill out this job application form${roleBit} using my profile details and click Next/Continue through each step. Pause before final Submit.`;
+  }
+  if (kind === 'recruiters') {
+    return company
+      ? `Go to LinkedIn and find technical recruiters or hiring managers at ${company} hiring for ${role} roles. Open their profiles and pause before sending any invite.`
+      : `Go to LinkedIn and search for technical recruiters hiring for ${role} roles. Open their profiles and pause before sending any invite.`;
+  }
+  return '';
+}
+
+$$('.agent-chip[data-agent-preset]').forEach(chip => {
+  chip.addEventListener('click', () => {
+    const ta = $('#agentPrompt');
+    if (!ta || ta.disabled) return;
+    ta.value = agentPresetPrompt(chip.dataset.agentPreset);
+    ta.focus();
+  });
+});
+
+function formatAgentTime(ts) {
+  if (!ts) return '';
+  try {
+    return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+function renderAgent(st) {
+  const status = st?.status || (st?.running ? 'running' : 'idle');
+  const isRunning = status === 'running';
+  const isPaused = status === 'paused' || status === 'stopped';
+  const isDone = status === 'done' || status === 'completed';
+  const isError = status === 'error';
+  const steps = Array.isArray(st?.steps) ? st.steps : (Array.isArray(st?.log) ? st.log : []);
+
+  const dot = $('#agentDot');
+  if (dot) {
+    dot.hidden = !isRunning;
+    dot.classList.toggle('pulsing', isRunning);
+  }
+
+  const runBtn = $('#agentRunBtn');
+  const resumeBtn = $('#agentResumeBtn');
+  const stopBtn = $('#agentStopBtn');
+  const promptEl = $('#agentPrompt');
+  const maxEl = $('#agentMaxSteps');
+  if (runBtn) { runBtn.hidden = isRunning; runBtn.disabled = isRunning; }
+  if (stopBtn) stopBtn.hidden = !isRunning;
+  if (resumeBtn) resumeBtn.hidden = !isPaused;
+  if (promptEl) {
+    promptEl.disabled = isRunning;
+    if (st?.goal && !promptEl.value.trim() && document.activeElement !== promptEl) {
+      promptEl.value = st.goal;
+    }
+  }
+  if (maxEl) maxEl.disabled = isRunning;
+  $$('.agent-chip').forEach(c => (c.disabled = isRunning));
+
+  const logCard = $('#agentLogCard');
+  if (logCard) logCard.hidden = !steps.length && !isRunning && !isPaused && !isDone && !isError;
+
+  const stepCountEl = $('#agentStepCount');
+  if (stepCountEl) {
+    const cur = st?.step ?? steps.length;
+    const max = st?.maxSteps;
+    stepCountEl.textContent = max ? `${cur}/${max}` : (steps.length ? `${steps.length} step${steps.length === 1 ? '' : 's'}` : '');
+  }
+
+  const banner = $('#agentStatusBanner');
+  if (banner) {
+    if (isRunning) {
+      banner.hidden = false;
+      banner.className = 'agent-banner running';
+      const label = st?.statusText || st?.reason || 'Looking at the page…';
+      banner.innerHTML = `<span class="spinner"></span><span class="ab-txt"><b>Running</b>${st?.model ? ` · ${esc(st.model)}` : ''} — ${esc(label)}</span>`;
+    } else if (isPaused) {
+      banner.hidden = false;
+      banner.className = 'agent-banner paused';
+      const msg = st?.reason || 'Paused for your review. Complete any sensitive step on the page, then click Resume.';
+      banner.innerHTML = `<span class="ab-ico">⏸</span><span class="ab-txt">${esc(msg)}</span>`;
+    } else if (isDone) {
+      banner.hidden = false;
+      banner.className = 'agent-banner done';
+      const msg = st?.reason || 'Goal completed.';
+      banner.innerHTML = `<span class="ab-ico">✓</span><span class="ab-txt">${esc(msg)}</span>`;
+    } else if (isError) {
+      banner.hidden = false;
+      banner.className = 'agent-banner error';
+      const msg = st?.error || st?.reason || 'Agent stopped with an error.';
+      banner.innerHTML = `<span class="ab-ico">✕</span><span class="ab-txt">${esc(msg)}</span>`;
+    } else {
+      banner.hidden = true;
+      banner.className = 'agent-banner';
+      banner.innerHTML = '';
+    }
+  }
+
+  const logEl = $('#agentLog');
+  if (logEl) {
+    logEl.innerHTML = steps.map((s, idx) => {
+      const act = String(s?.action || (s?.error ? 'error' : 'step')).trim();
+      const actCls = act.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+      const num = s?.step ?? (idx + 1);
+      const detail = [
+        s?.target ? `“${s.target}”` : '',
+        (s?.text || s?.value) ? `= “${String(s.text || s.value).slice(0, 60)}”` : '',
+        s?.url ? s.url : '',
+      ].filter(Boolean).join(' ');
+      const note = s?.error || s?.reason || s?.thought || '';
+      const tm = formatAgentTime(s?.at);
+      return `<div class="agent-step">
+        <div class="agent-step-head">
+          <span class="agent-step-num">#${esc(String(num))}</span>
+          <span class="agent-act ${esc(actCls)}">${esc(act)}</span>
+          ${detail ? `<span class="agent-step-target" title="${esc(detail)}">${esc(detail)}</span>` : ''}
+          ${tm ? `<span class="agent-step-time">${esc(tm)}</span>` : ''}
+        </div>
+        ${note ? `<div class="agent-step-thought">${esc(note)}</div>` : ''}
+      </div>`;
+    }).join('');
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+}
+
+async function refreshAgent() {
+  let st = null;
+  const r = await chrome.runtime.sendMessage({ type: 'agent-status' }).catch(() => null);
+  if (r && (r.state || r.status || Array.isArray(r.steps))) {
+    st = r.state || r;
+  } else {
+    const res = await chrome.storage.session.get('visualAgent').catch(() => ({}));
+    st = res?.visualAgent || null;
+  }
+  renderAgent(st);
+}
+
+async function startAgent() {
+  const goal = ($('#agentPrompt')?.value || '').trim();
+  if (!goal) {
+    toast('Describe what you want the agent to do first');
+    $('#agentPrompt')?.focus();
+    return;
+  }
+  const maxSteps = Number($('#agentMaxSteps')?.value) || 15;
+  const t = await activeTab();
+  const btn = $('#agentRunBtn');
+  busy(btn, true, 'Starting…');
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'agent-start', tabId: t?.id, goal, maxSteps });
+    if (r?.ok === false || r?.error) {
+      toast(r.error || 'Could not start agent', 4000);
+      if (r?.state) renderAgent(r.state);
+    } else if (r?.state) {
+      renderAgent(r.state);
+    } else {
+      await refreshAgent();
+    }
+  } catch (e) {
+    toast(e.message || 'Could not start agent', 4000);
+  } finally {
+    busy(btn, false);
+  }
+}
+
+$('#agentRunBtn')?.addEventListener('click', startAgent);
+$('#agentPrompt')?.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+    e.preventDefault();
+    startAgent();
+  }
+});
+
+$('#agentResumeBtn')?.addEventListener('click', async () => {
+  const t = await activeTab();
+  const btn = $('#agentResumeBtn');
+  busy(btn, true, 'Resuming…');
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'agent-resume', tabId: t?.id, extraSteps: 10 });
+    if (r?.ok === false || r?.error) toast(r.error || 'Could not resume agent', 3500);
+    if (r?.state) renderAgent(r.state);
+    else await refreshAgent();
+  } catch (e) {
+    toast(e.message || 'Could not resume agent', 3500);
+  } finally {
+    busy(btn, false);
+  }
+});
+
+$('#agentStopBtn')?.addEventListener('click', async () => {
+  const btn = $('#agentStopBtn');
+  busy(btn, true, 'Stopping…');
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'agent-stop' });
+    if (r?.state) renderAgent(r.state);
+    else await refreshAgent();
+    toast('Agent stopped');
+  } catch (e) {
+    toast(e.message || 'Could not stop agent', 3000);
+  } finally {
+    busy(btn, false);
+  }
+});
+
+/* ---------------- Profile: resume (single + multi-resume library up to 12) ---------------- */
+const MAX_RESUMES = 12;
 const drop = $('#drop');
 ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
 ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
-drop.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) handleFile(f); });
-$('#fileIn').addEventListener('change', e => { const f = e.target.files[0]; if (f) handleFile(f); e.target.value = ''; });
+drop.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) handleFile(f, false); });
+$('#fileIn').addEventListener('change', e => { const f = e.target.files[0]; if (f) handleFile(f, false); e.target.value = ''; });
+$('#addResumeIn')?.addEventListener('change', async e => {
+  const files = [...(e.target.files || [])];
+  e.target.value = '';
+  for (const f of files) {
+    if (allResumes(S.resume, S.resumes).length >= MAX_RESUMES) { toast(`Up to ${MAX_RESUMES} resumes supported`); break; }
+    await handleFile(f, true);
+  }
+});
 
 const setStatus = html => ($('#parseStatus').innerHTML = html);
+function suggestResumeLabel(model, fileName) {
+  const head = stripRich(model?.headline || '').split(/[|•·,]/)[0].trim();
+  if (head && head.length >= 3 && head.length <= 36) return head;
+  return String(fileName || 'Resume').replace(/\.\w+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 36) || 'Resume';
+}
 
-async function handleFile(file) {
+async function handleFile(file, addNew = false) {
   setStatus('<span class="spinner"></span> Reading your resume…');
   try {
     const r = await extractResumeFile(file);
     if (r.text.length < 100) throw new Error('Almost no text found. If this is a scanned PDF, export a text-based PDF or paste the text below.');
     const fileData = file.size < 6e6 ? await fileToDataURL(file) : null;
-    await storeResume(r.rich, { fileName: file.name, fileType: file.type, fileData, detected: {}, pages: r.pages, pageSize: r.pageSize, serif: r.serif });
+    await storeResume(r.rich, { fileName: file.name, fileType: file.type, fileData, detected: {}, pages: r.pages, pageSize: r.pageSize, serif: r.serif }, { addNew });
     prefillProfile(r.rich);
     setStatus('');
-    toast('Resume added');
+    toast(addNew ? `Added "${S.resume.label}" (${S.resumes.length}/${MAX_RESUMES})` : 'Resume updated');
     rescore();
     enhanceWithAI();
   } catch (e) {
@@ -751,11 +1450,19 @@ async function handleFile(file) {
   }
 }
 
-async function storeResume(rich, extra = {}) {
+async function storeResume(rich, extra = {}, { addNew = false } = {}) {
   const text = stripRich(rich);
   const model = parseResumeModel(rich);
-  S.resume = { ...(S.resume || {}), ...extra, rich, text, sections: modelSections(model), updatedAt: Date.now() };
-  await save({ resume: S.resume, tailored: {} });
+  const pool = allResumes(S.resume, S.resumes).slice();
+  const id = (!addNew && S.resume?.id) ? S.resume.id : ('r_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5));
+  const label = extra.label || (!addNew && S.resume?.label) || suggestResumeLabel(model, extra.fileName || S.resume?.fileName);
+  const entry = { ...(addNew ? {} : (S.resume || {})), ...extra, id, label, rich, text, sections: modelSections(model), updatedAt: Date.now() };
+  const idx = pool.findIndex(x => x.id === id);
+  if (idx >= 0) pool[idx] = entry;
+  else pool.push(entry);
+  S.resumes = pool.slice(0, MAX_RESUMES);
+  S.resume = entry;
+  await save({ resume: S.resume, resumes: S.resumes, tailored: {} });
   renderResume();
 }
 
@@ -807,11 +1514,35 @@ function prefillProfile(rich) {
 }
 
 function renderResume() {
-  const r = S.resume;
+  const pool = allResumes(S.resume, S.resumes);
+  const r = S.resume || pool[0] || null;
   $('#drop').hidden = !!r?.text;
   $('#fileRow').hidden = !r?.text;
   $('#detectCard').hidden = $('#skillsCard').hidden = !r?.text;
-  if (!r?.text) return;
+  $('#resumeCount').textContent = pool.length ? `${pool.length}/${MAX_RESUMES}` : '';
+  const addBtn = $('#addResumeBtn');
+  if (addBtn) addBtn.hidden = pool.length >= MAX_RESUMES;
+  const listEl = $('#resumeList');
+  const hintEl = $('#resumeMultiHint');
+  if (listEl) {
+    listEl.hidden = pool.length <= 1;
+    if (hintEl) hintEl.hidden = pool.length === 0;
+    if (pool.length > 1) {
+      listEl.innerHTML = pool.map(item => {
+        const active = item.id === r?.id;
+        const words = (item.text || '').split(/\s+/).filter(Boolean).length;
+        return `<div class="res-item ${active ? 'active' : ''}" data-rid="${esc(item.id)}">
+          <div class="res-main">
+            <input type="text" class="res-lbl-in" value="${esc(item.label || item.fileName || 'Resume')}" aria-label="Resume category label" title="Click to rename category">
+            <div class="res-sub">${esc(item.fileName || 'Resume')} · ${words} words</div>
+          </div>
+          ${active ? '<span class="res-pill">Default</span>' : ''}
+          <button type="button" class="res-del" data-rdel="${esc(item.id)}" title="Remove this resume">×</button>
+        </div>`;
+      }).join('');
+    }
+  }
+  if (!r?.text) { renderProfileHero(); return; }
   $('#fileName').textContent = r.fileName || 'Pasted resume';
   const kinds = (r.sections || []).map(s => s.title);
   $('#fileSub').textContent = `${r.text.split(/\s+/).length} words · ${kinds.length ? kinds.join(', ') : 'no sections found'}`;
@@ -829,7 +1560,46 @@ function renderResume() {
   $('#yearsOverride').placeholder = total ? `${Math.round(total / 1.2) / 10} detected` : 'e.g. 3';
   $('#yearsOverride').value = S.profile.yearsExperience ?? '';
   renderSkills();
+  renderProfileHero();
 }
+$('#resumeList')?.addEventListener('click', async e => {
+  const del = e.target.closest('[data-rdel]');
+  if (del) {
+    e.stopPropagation();
+    const id = del.dataset.rdel;
+    S.resumes = allResumes(S.resume, S.resumes).filter(x => x.id !== id);
+    if (S.resume?.id === id) S.resume = S.resumes[0] || null;
+    await save({ resume: S.resume, resumes: S.resumes });
+    renderResume();
+    rescore();
+    toast('Resume removed');
+    return;
+  }
+  if (e.target.classList?.contains('res-lbl-in')) return;
+  const row = e.target.closest('.res-item[data-rid]');
+  if (!row) return;
+  const picked = allResumes(S.resume, S.resumes).find(x => x.id === row.dataset.rid);
+  if (!picked || picked.id === S.resume?.id) return;
+  S.resume = picked;
+  await save({ resume: S.resume, resumes: S.resumes });
+  renderResume();
+  rescore();
+  toast(`Default resume: ${picked.label}`);
+});
+$('#resumeList')?.addEventListener('change', async e => {
+  if (!e.target.classList?.contains('res-lbl-in')) return;
+  const row = e.target.closest('.res-item[data-rid]');
+  if (!row) return;
+  const label = e.target.value.trim().slice(0, 36) || 'Resume';
+  const pool = allResumes(S.resume, S.resumes);
+  const item = pool.find(x => x.id === row.dataset.rid);
+  if (!item) return;
+  item.label = label;
+  if (S.resume?.id === item.id) S.resume.label = label;
+  S.resumes = pool;
+  await save({ resume: S.resume, resumes: S.resumes });
+  rescore();
+});
 const cleanLabel = l => l.replace(/\(?\b(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s*['’]?\d{2,4}|\d{1,2}[\/.-]\d{4}|\d{4}(?:[\/.-]\d{1,2})?)\s*(?:-|–|—|to|until|till)?\s*(?:present|current|now|ongoing|till date)?\)?/gi, '').replace(/[|·•,–—-]\s*$/g, '').replace(/\s{2,}/g, ' ').trim();
 
 /* ---------------- Profile: skills ---------------- */
@@ -850,6 +1620,7 @@ function renderSkills() {
   const items = mySkills();
   $('#skillCount').textContent = items.length || '';
   $('#mySkills').innerHTML = items.map(([n, src]) => `<span class="chip" data-skill="${esc(n)}">${esc(n)}${src === 'ai' ? ' <span class="ai">AI</span>' : src === 'github' ? ' <span class="src" title="From GitHub">GH</span>' : src === 'linkedin' ? ' <span class="src" title="From LinkedIn">in</span>' : ''}<button class="x" title="Remove">×</button></span>`).join('') || '<span class="muted small">No skills detected yet.</span>';
+  renderProfileHero();
 }
 async function addSkill(name) {
   name = name.trim(); if (!name) return;
@@ -975,24 +1746,195 @@ $('#structBody').addEventListener('click', async e => {
   await save({ profileData: pd }); renderStructured(); renderResume(); rescore();
 });
 
-/* ---------------- Profile: details & settings ---------------- */
+/* ---------------- Profile: hero summary, details & settings ---------------- */
+let cachedPhotoUrl = '';
+function renderProfileHero(photoUrl) {
+  if (typeof photoUrl === 'string') cachedPhotoUrl = photoUrl;
+  const hero = $('#profileHero');
+  if (!hero) return;
+  const p = S.profile || {};
+  const pool = allResumes(S.resume, S.resumes);
+  const r = S.resume || pool[0] || null;
+  const name = (p.name || '').trim() || 'Your Profile';
+  const subParts = [p.targetTitle, p.location].map(x => (x || '').trim()).filter(Boolean);
+  const sub = subParts.join(' · ') || (p.email || '').trim() || (r?.text ? 'Add your target role & details in Details' : 'Upload a resume or add your details');
+
+  $('#heroName').textContent = name;
+  $('#heroSub').textContent = sub;
+
+  const av = $('#heroAvatar');
+  if (cachedPhotoUrl) {
+    av.style.backgroundImage = `url("${cachedPhotoUrl}")`;
+    av.classList.add('has-photo');
+    av.textContent = '';
+  } else {
+    av.style.backgroundImage = '';
+    av.classList.remove('has-photo');
+    const initials = (p.name || '').trim().split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('');
+    av.textContent = initials || '?';
+  }
+
+  const resCount = pool.length;
+  const resEl = $('#heroResumes');
+  resEl.textContent = `${resCount} ${resCount === 1 ? 'resume' : 'resumes'}`;
+  resEl.classList.toggle('has-val', resCount > 0);
+
+  let yrs = 0;
+  if (r?.text) {
+    const cy = candidateYears(r.text, r.sections, p.yearsExperience, r.detected?.aiYears, S.profileData?.years);
+    yrs = Number(cy?.years) || 0;
+  } else if (p.yearsExperience) {
+    yrs = Number(p.yearsExperience) || 0;
+  }
+  const yrsEl = $('#heroYears');
+  yrsEl.textContent = yrs ? `${yrs} ${yrs === 1 ? 'yr' : 'yrs'}` : '0 yrs';
+  yrsEl.classList.toggle('has-val', yrs > 0);
+
+  const skillCount = r?.text ? mySkills().length : (S.profileData?.skills?.length || 0);
+  const skEl = $('#heroSkills');
+  skEl.textContent = `${skillCount} ${skillCount === 1 ? 'skill' : 'skills'}`;
+  skEl.classList.toggle('has-val', skillCount > 0);
+}
+
 function fillProfileForm() {
   for (const el of $('#profileForm').elements) if (el.name && document.activeElement !== el) el.value = S.profile[el.name] ?? '';
   if (!$('#ghUser').value && S.profile.github) $('#ghUser').value = githubUsername(S.profile.github);
+  renderProfileHero();
 }
 $('#profileForm').addEventListener('input', debounce(async () => {
   for (const el of $('#profileForm').elements) if (el.name) S.profile[el.name] = el.value.trim();
   await save({ profile: S.profile });
+  renderProfileHero();
   $('#profileSaved').textContent = 'Saved';
   setTimeout(() => ($('#profileSaved').textContent = ''), 1200);
   rescore();
 }, 500));
 
 $('#setWidget').addEventListener('change', e => { S.settings.widget = e.target.checked; save({ settings: S.settings }); });
+$('#panelMode').addEventListener('change', e => { S.settings.panelMode = e.target.value; save({ settings: S.settings }); });
+$('#widgetStyle').addEventListener('change', e => { S.settings.widgetStyle = e.target.value; save({ settings: S.settings }); });
+$('#setListBadges').addEventListener('change', e => { S.settings.listBadges = e.target.checked; save({ settings: S.settings }); });
+$('#inlineDraft').addEventListener('change', e => { S.settings.inlineDraft = e.target.checked; save({ settings: S.settings }); });
+function renderSchedule() {
+  const sc = S.settings.schedule = { ...DEFAULT_SCHEDULE, ...(S.settings.schedule || {}) };
+  const days = Array.isArray(sc.days) && sc.days.length ? sc.days : [1];
+  $('#schedEnabled').checked = !!sc.enabled;
+  $('#schedControls').hidden = !sc.enabled;
+  $$('#schedDays .day-chip').forEach(btn => {
+    const active = days.includes(Number(btn.dataset.day));
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  const hh = String(Number.isFinite(Number(sc.hour)) ? Number(sc.hour) : 9).padStart(2, '0');
+  const mm = String(Number.isFinite(Number(sc.minute)) ? Number(sc.minute) : 0).padStart(2, '0');
+  $('#schedTime').value = `${hh}:${mm}`;
+  $('#schedSummary').textContent = sc.enabled ? `Scheduled: ${formatScheduleLabel(sc)}` : 'Off';
+}
+$('#schedEnabled').addEventListener('change', e => {
+  const sc = S.settings.schedule = { ...DEFAULT_SCHEDULE, ...(S.settings.schedule || {}) };
+  sc.enabled = e.target.checked;
+  if (!Array.isArray(sc.days) || !sc.days.length) sc.days = [1];
+  save({ settings: S.settings });
+  renderSchedule();
+});
+$('#schedDays').addEventListener('click', e => {
+  const chip = e.target.closest('.day-chip[data-day]'); if (!chip) return;
+  const day = Number(chip.dataset.day);
+  const sc = S.settings.schedule = { ...DEFAULT_SCHEDULE, ...(S.settings.schedule || {}) };
+  const set = new Set(Array.isArray(sc.days) ? sc.days : [1]);
+  if (set.has(day)) {
+    if (set.size > 1) set.delete(day);
+  } else {
+    set.add(day);
+  }
+  sc.days = [...set].sort((a, b) => a - b);
+  save({ settings: S.settings });
+  renderSchedule();
+});
+$('#schedTime').addEventListener('change', e => {
+  const [hStr, mStr] = String(e.target.value || '09:00').split(':');
+  const hour = Math.max(0, Math.min(23, Number(hStr) || 0));
+  const minute = Math.max(0, Math.min(59, Number(mStr) || 0));
+  const sc = S.settings.schedule = { ...DEFAULT_SCHEDULE, ...(S.settings.schedule || {}) };
+  sc.hour = hour;
+  sc.minute = minute;
+  save({ settings: S.settings });
+  renderSchedule();
+});
+$('#schedTestBtn').addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ type: 'schedule-test' }).catch(() => {});
+  toast('Sent test notification');
+});
 $('#setPos').addEventListener('change', e => { S.settings.widgetPos = e.target.value; delete S.settings.widgetXY; save({ settings: S.settings }); });
 $('#setTheme').addEventListener('change', e => { S.settings.theme = e.target.value; save({ settings: S.settings }); });
 $('#setNameFmt').addEventListener('change', e => { S.settings.resumeNameFmt = e.target.value; save({ settings: S.settings }); refreshForm(); });
 $('#setAI').addEventListener('change', e => { S.settings.useAI = e.target.checked; save({ settings: S.settings }); refreshAI(); });
+function renderLocalAISettings() {
+  const provider = S.settings.aiProvider || 'auto';
+  const local = S.settings.localAI = { ...DEFAULT_LOCAL_AI, ...(S.settings.localAI || {}) };
+  $('#aiProvider').value = provider;
+  $('#localAiBox').hidden = provider === 'chrome';
+  $('#localAiUrl').value = local.baseUrl || DEFAULT_LOCAL_AI.baseUrl;
+  $('#localAiModel').value = local.model || '';
+}
+$('#aiProvider').addEventListener('change', async e => {
+  S.settings.aiProvider = e.target.value;
+  $('#localAiBox').hidden = S.settings.aiProvider === 'chrome';
+  await save({ settings: S.settings });
+  await refreshAI();
+});
+const saveLocalAI = debounce(async () => {
+  S.settings.localAI = {
+    ...DEFAULT_LOCAL_AI,
+    ...(S.settings.localAI || {}),
+    baseUrl: $('#localAiUrl').value.trim() || DEFAULT_LOCAL_AI.baseUrl,
+    model: $('#localAiModel').value.trim(),
+  };
+  await save({ settings: S.settings });
+  await refreshAI();
+}, 400);
+$('#localAiUrl').addEventListener('change', saveLocalAI);
+$('#localAiModel').addEventListener('change', saveLocalAI);
+$('#localAiDetectBtn').addEventListener('click', async () => {
+  const btn = $('#localAiDetectBtn');
+  const status = $('#localAiStatus');
+  busy(btn, true, 'Detecting…');
+  status.textContent = 'Checking local servers…';
+  try {
+    const r = await chrome.runtime.sendMessage({
+      type: 'local-ai-probe',
+      baseUrl: $('#localAiUrl').value.trim(),
+      autoDiscover: true,
+    });
+    if (r?.ok) {
+      const baseUrl = r.baseUrl || $('#localAiUrl').value.trim() || DEFAULT_LOCAL_AI.baseUrl;
+      const models = (Array.isArray(r.models) ? r.models : []).map(m => typeof m === 'string' ? m : (m?.id || '')).filter(Boolean);
+      $('#localAiUrl').value = baseUrl;
+      $('#localAiModels').innerHTML = models.map(m => `<option value="${esc(m)}">`).join('');
+      const curModel = $('#localAiModel').value.trim();
+      if (r.activeModel && (!curModel || (models.length && !models.includes(curModel)))) {
+        $('#localAiModel').value = r.activeModel;
+      }
+      S.settings.localAI = {
+        ...DEFAULT_LOCAL_AI,
+        ...(S.settings.localAI || {}),
+        baseUrl,
+        model: $('#localAiModel').value.trim() || r.activeModel || '',
+      };
+      await save({ settings: S.settings });
+      const active = r.activeModel || S.settings.localAI.model || 'Local model';
+      status.textContent = `✓ Connected · ${active}`;
+      await refreshAI();
+      toast('Connected to ' + active);
+    } else {
+      status.textContent = 'No local server found on 8080 / 1234 / 11434. Start mlx_lm.server, LM Studio, or Ollama and click Detect.';
+    }
+  } catch {
+    status.textContent = 'No local server found on 8080 / 1234 / 11434. Start mlx_lm.server, LM Studio, or Ollama and click Detect.';
+  } finally {
+    busy(btn, false);
+  }
+});
 $('#wipe').addEventListener('click', async () => {
   if (!confirm('Delete your resume, profile, history and tailored resumes from this browser?')) return;
   await chrome.storage.local.clear(); location.reload();
@@ -1014,9 +1956,15 @@ chrome.runtime.onMessage.addListener(msg => {
   }
 });
 chrome.storage.onChanged.addListener((ch, area) => {
-  if (area === 'session' && ch.pendingAction?.newValue) { maybePending(); return; }
+  if (area === 'session') {
+    if (ch.pendingAction?.newValue) maybePending();
+    if (ch.queueRunner) { queueRunner = ch.queueRunner.newValue || null; renderQueue(); }
+    if (ch.visualAgent) renderAgent(ch.visualAgent.newValue || null);
+    return;
+  }
   if (area === 'local' && ch.applications) { renderTracker(); renderTrackRow(); }
   if (area !== 'local') return;
+  if (ch.applyQueue) { S.applyQueue = Array.isArray(ch.applyQueue.newValue) ? ch.applyQueue.newValue : []; renderQueue(); updateMatchQueueBtn(); }
   if (ch.profile && JSON.stringify(ch.profile.newValue) !== JSON.stringify(S.profile)) { S.profile = ch.profile.newValue || {}; fillProfileForm(); renderResume(); rescore(); }
   if (ch.profileData) { S.profileData = ch.profileData.newValue || {}; rescore(); }
   if (ch.tailored) { S.tailored = ch.tailored.newValue || {}; rescore(); }
@@ -1094,6 +2042,7 @@ async function renderPhoto() {
   $('#photoPrev').style.backgroundImage = photo?.dataURL ? `url("${photo.dataURL}")` : '';
   $('#photoPrev').textContent = photo?.dataURL ? '' : '👤';
   $('#photoDel').hidden = !photo?.dataURL;
+  renderProfileHero(photo?.dataURL || '');
 }
 $('#photoIn').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
@@ -1147,14 +2096,24 @@ renderResume();
 renderStructured();
 renderPhoto();
 renderTracker();
+if (location.hash === '#apply') showTab('apply');
+if (location.hash === '#agent') showTab('agent');
 if (location.hash === '#tracker') showTab('tracker');
 if (location.hash === '#profile') showTab('profile');
 $('#setWidget').checked = S.settings.widget !== false;
+$('#panelMode').value = S.settings.panelMode || 'drawer';
+$('#widgetStyle').value = S.settings.widgetStyle || 'dock';
+$('#setListBadges').checked = S.settings.listBadges !== false;
+$('#inlineDraft').checked = S.settings.inlineDraft !== false;
+renderSchedule();
 $('#setPos').value = S.settings.widgetPos || 'br';
 $('#setTheme').value = S.settings.theme || 'system';
 $('#setNameFmt').value = S.settings.resumeNameFmt || 'name_role';
 $('#setAI').checked = S.settings.useAI;
+renderLocalAISettings();
 renderHistory();
+refreshQueue();
+refreshAgent();
 await refreshAI();
 if (S.resume?.text && !S.resume.detected?.aiSkills && aiOn()) enhanceWithAI();
 scan();
