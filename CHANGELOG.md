@@ -6,7 +6,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
-_No unreleased changes yet._
+
+### Added
+- **GitHub Star & Feedback floating prompt + pre-filled Issue modal** ([#28](https://github.com/imRahul05/shortliistt/pull/28)) — by @imRahul05 (`Extension`, `Sidepanel`)
+  - Adds a 100% local, zero-backend **GitHub Star & Feedback** prompt inside the Shortlist panel/drawer so happy users can star the repo or send feedback directly to GitHub Issues without any external servers or tracking.
 
 ---
 
