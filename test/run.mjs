@@ -196,4 +196,21 @@ assert.equal(parseVisualAction('{"action":"press_key","key":"Enter"}').key, 'Ent
 assert.equal(parseVisualAction('{"action":"wait","seconds":99}').seconds, 8);
 assert.equal(parseVisualAction('<thought>Click Send invitation to connect.</thought>{"action":"click","coordinate":[400,300]}').action, 'pause_for_user');
 
+const faraXml = parseVisualAction(
+  '<think>I should open LinkedIn first.</think>\n<tool_call>\n<function=computer_use>\n<parameter=action>visit_url</parameter>\n<parameter=url>https://www.linkedin.com/jobs/</parameter>\n</function>\n</tool_call>',
+);
+assert.equal(faraXml.action, 'visit_url');
+assert.equal(faraXml.url, 'https://www.linkedin.com/jobs/');
+
+const faraOpenAITool = parseVisualAction({
+  content: '',
+  tool_calls: [{ function: { name: 'computer_use', arguments: '{"action":"left_click","coordinate":[500,500]}' } }],
+}, { w: 1200, h: 800 });
+assert.equal(faraOpenAITool.action, 'click');
+assert.deepEqual(faraOpenAITool.coordinate, [600, 400]);
+
+const faraPy = parseVisualAction('visit_url("https://www.linkedin.com")');
+assert.equal(faraPy.action, 'visit_url');
+assert.equal(faraPy.url, 'https://www.linkedin.com');
+
 console.log('ALL ASSERTIONS PASSED');
