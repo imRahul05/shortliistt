@@ -222,4 +222,29 @@ const faraTrunc = parseVisualAction('Clicking search bar. {"action":"click","coo
 assert.equal(faraTrunc.action, 'click');
 assert.deepEqual(faraTrunc.coordinate, [410, 60]);
 
+// Exact Fara1.5-9B 8-bit missing-opening-quote regression + official Fara1.5 tool actions
+const faraMissingQuote = parseVisualAction(
+  'Click the job card to access its Apply button. <tool_call>{"name":"computer_use","arguments":{action":"click","coordinate":[589, 212]}}</tool_call>',
+  { w: 1000, h: 800 },
+);
+assert.equal(faraMissingQuote.action, 'click');
+assert.deepEqual(faraMissingQuote.coordinate, [589, 170]);
+assert.ok(faraMissingQuote.thought.includes('Apply button'));
+
+const faraAsk = parseVisualAction('<tool_call>{"name":"computer_use","arguments":{"action":"ask_user_question","question":"Confirm before submitting?"}}</tool_call>');
+assert.equal(faraAsk.action, 'pause_for_user');
+assert.equal(faraAsk.reason, 'Confirm before submitting?');
+
+const faraTerm = parseVisualAction('<tool_call>{"name":"computer_use","arguments":{"action":"terminate","answer":"Opened 3 recruiter profiles."}}</tool_call>');
+assert.equal(faraTerm.action, 'done');
+assert.equal(faraTerm.reason, 'Opened 3 recruiter profiles.');
+
+const faraBack = parseVisualAction('<tool_call>{"name":"computer_use","arguments":{"action":"history_back"}}</tool_call>');
+assert.equal(faraBack.action, 'history_back');
+
+const faraScrollDown = parseVisualAction('<tool_call>{"name":"computer_use","arguments":{"action":"scroll","pixels":-400}}</tool_call>');
+assert.equal(faraScrollDown.action, 'scroll');
+assert.equal(faraScrollDown.direction, 'down');
+assert.equal(faraScrollDown.amount, 400);
+
 console.log('ALL ASSERTIONS PASSED');

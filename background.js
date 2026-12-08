@@ -813,6 +813,11 @@ async function runVisualAgentLoop({ tabId, goal, maxSteps = 12, resumeState = nu
         await waitTabComplete(state.tabId, 8000, ac.signal);
         state.steps.push({ step: state.step, action: 'web_search', target: query, thought, status: 'ok', at: Date.now() });
         await saveAgentState(state);
+      } else if (action === 'history_back') {
+        await chrome.tabs.goBack(state.tabId).catch(() => {});
+        await waitTabComplete(state.tabId, 8000, ac.signal);
+        state.steps.push({ step: state.step, action: 'history_back', target: 'Previous page', thought, status: 'ok', at: Date.now() });
+        await saveAgentState(state);
       } else if (action === 'wait') {
         const secs = Math.max(0.5, Math.min(15, Number(act.seconds) || 2));
         await sleep(secs * 1000, ac.signal);
