@@ -6,7 +6,16 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
-_No unreleased changes yet._
+
+### Added
+- **Local MLX (Gemma 4 12B) AI Provider & Smart Fill Step-Through** ([#25](https://github.com/imRahul05/shortliistt/pull/25)) — by @imRahul05 (`Extension`, `Extraction`, `Widget`, `AI`)
+  - Connects directly to **Apple MLX** (`http://127.0.0.1:8080/v1`), **LM Studio** (`1234`), and **Ollama** (`11434`) with 1-click auto-discovery.
+  - Automatically sends `chat_template_kwargs: { enable_thinking: false }` for **Gemma 4 12B** (`mlx-community/gemma-4-12B-it-4bit`) so responses arrive fast and strictly formatted in `message.content`.
+  - Routes all Shortlist AI features (Insights, Resume Studio tailoring, Cover Letters, Job Summary, Proofreader, Inline ✨ Draft, and Smart Form Mapping) to your local model when running, with automatic fallback to Chrome built-in Gemini Nano.
+  - Added `aiMapFormFields()` to map unseen screening questions and custom dropdowns to exact resume/profile answers in strict JSON (while guarding private fields like CTC/SSN/password).
+  - Added **`✨ Smart Fill & Next`** in the Apply tab: fills standard + Gemma-mapped fields and safely advances `Next` / `Continue` buttons while **always pausing before final Submit** for your 1-click review.
+  - Top AI pill displays your active local model (e.g. **`Gemma 4 12B`**).
+  - Added **AI engine** selector (`Auto`, `Local LLM`, `Chrome Nano`), server URL, model picker, and **Detect** button in Settings.
 
 ---
 
