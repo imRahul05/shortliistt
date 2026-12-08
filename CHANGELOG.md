@@ -10,6 +10,36 @@ _No unreleased changes yet._
 
 ---
 
+## [v1.0.16] - 2026-12-08
+
+### Added
+- **Local AI Engines & Autonomous Computer-Use Agent** ([#25](https://github.com/imRahul05/shortliistt/pull/25)) — by @imRahul05 (`AI`, `Agent`, `Sidepanel`, `Extension`)
+  - **Local OpenAI-Compatible AI Provider:** Connect to **Apple MLX** (`mlx_vlm.server` / `mlx_lm.server`), **LM Studio**, or **Ollama** on `http://127.0.0.1:8080/v1` with one-click **Detect**, model picker, and automatic fallback to Chrome’s built-in Gemini Nano (100% private, zero API keys, zero impact if no local AI is running).
+  - **Hybrid Nano + Vision Mode:** Run Chrome Gemini Nano for fast local text/writing while routing visual browser automation to a local vision model like **Microsoft Fara1.5-9B** (`Fara1.5-9B-8bit`).
+  - **Dedicated `Agent` Tab (Computer-Use):** Type any natural-language browser task (e.g. searching LinkedIn jobs, filling applications, finding recruiters), pick a step budget, and watch live step-by-step execution with **Run**, **Pause/Resume**, and **Stop** controls. Automatically pauses before final **Submit**, **Send invite**, logins, or CAPTCHAs.
+  - **Visual Step & Smart Fill:** On-demand **✨ Smart Fill & Next** and **👁️ Visual Step** inside the Apply tab for complex multi-step forms, custom widgets, and SPAs.
+  - **Optional AI Extraction Normalizer:** When a custom/unknown company career page has messy HTML, local AI can cleanly normalize `{ title, company, location }` while LinkedIn, Indeed, Naukri, and major ATS boards stay 100% instant and deterministic.
+- **Apply Queue, Guided Autopilot & Scheduled Routine** ([#24](https://github.com/imRahul05/shortliistt/pull/24)) — by @imRahul05 (`Apply`, `Widget`, `Sidepanel`, `Extension`)
+  - **Apply Queue & Guided Runner:** Batch-queue jobs directly from LinkedIn/Indeed/Naukri search cards (**`+ Queue`** in the badge popover or one-click **`+ Queue 75%+`**), then step through them in **Apply → Queue** with live progress, Skip/Remove controls, and automatic status syncing.
+  - **Weekly / Daily Apply Routine:** Configure preferred days and reminder time under **Profile → Settings** (`chrome.alarms` + Chrome notifications + **Test notification** button).
+  - **Service-Worker AI Proxy:** Routes Chrome built-in AI calls cleanly from the in-page slide-over drawer iframe through `background.js` so AI features never show as unavailable inside cross-origin frames.
+- **Inline Job-List Badges, Multi-Resume Library & In-Page UX Overhaul** ([#23](https://github.com/imRahul05/shortliistt/pull/23)) — by @imRahul05 (`Widget`, `Sidepanel`, `Resume Studio`, `Extension`)
+  - **Inline ATS Match `%` Badges:** Automatically scores job cards right inside LinkedIn, Indeed, and Naukri search results with color-coded pills, hover breakdown popovers, and matched-resume labels.
+  - **Multi-Resume Library (up to 12 variants):** Upload multiple role-tailored resumes (e.g. *Backend*, *Full Stack*, *AI/ML*); Shortlist automatically picks your highest-scoring resume for every job and attaches it during autofill.
+  - **In-Page Slide-Over Drawer & Resume Studio Modal:** Click the toolbar icon or on-page dock to open Shortlist and Resume Studio directly on the current page—no tab switching required—with an option to dock to Chrome’s native Side Panel.
+  - **Magnetic Right-Edge Dock & Inline ✨ Draft:** Sleek draggable right-edge score dock, animated radial score rings, click-to-add missing skill chips, and an inline **✨ Draft** copilot inside application textareas.
+- **Redesigned Profile Tab** ([#25](https://github.com/imRahul05/shortliistt/pull/25)) — by @imRahul05 (`Sidepanel`)
+  - Replaced the long vertical Profile page with a compact **Candidate Hero Summary Card** (photo/initials avatar, name, role/location, and live Resumes/Years/Skills pills) and a **4-tab segmented switcher** (**Resumes · Details · Settings · Data**), grouped form sections, and collapsed-by-default GitHub/LinkedIn import.
+
+### Fixed
+- **LinkedIn Trusted Types CSP & Same-Page Drawer:** Replaced `innerHTML` initialization in `content/widget.js` with pure DOM builders + a Trusted-Types-safe HTML renderer, and updated `background.js` to inject `widget.js` on-demand so clicking the extension icon always opens the in-page drawer instead of a new tab ([#25](https://github.com/imRahul05/shortliistt/pull/25)).
+- **Indeed Extraction & Card Selectors:** Hardened Indeed job detail and search-list DOM selectors for smoother title, company, location, and JD extraction without AI ([#23](https://github.com/imRahul05/shortliistt/pull/23), [#25](https://github.com/imRahul05/shortliistt/pull/25)).
+- **PDF Parsing & Clean Print Filenames:** Stripped stray icon font glyphs during PDF resume parsing, deduplicated repeated lines, and synced `document.title` across the in-page Studio modal so **Save as PDF** uses your configured resume filename instead of the job site’s tab title ([#23](https://github.com/imRahul05/shortliistt/pull/23)).
+- **Fara1.5-9B Visual Action Protocol:** Aligned prompts and `0..1000` coordinate space with Microsoft’s official `Fara1.5-9B` schema and added resilient JSON key-quote repair for quantized local models ([#25](https://github.com/imRahul05/shortliistt/pull/25)).
+
+### Documentation
+- **Governance, Contributing Guidelines & Automated Changelog/Wiki** ([#22](https://github.com/imRahul05/shortliistt/pull/22)) — by @imRahul05 (`Docs`, `CI`)
+
 ## [v1.0.15] - 2026-12-02
 
 ### Added
@@ -105,7 +135,8 @@ _No unreleased changes yet._
 ### Added
 - **Initial release of Shortlist** — Local ATS job matcher, deterministic skill taxonomy, Resume Studio, and automated GitHub Release zip pipeline.
 
-[Unreleased]: https://github.com/imRahul05/shortliistt/compare/v1.0.15...HEAD
+[Unreleased]: https://github.com/imRahul05/shortliistt/compare/v1.0.16...HEAD
+[v1.0.16]: https://github.com/imRahul05/shortliistt/compare/v1.0.15...v1.0.16
 [v1.0.15]: https://github.com/imRahul05/shortliistt/compare/v1.0.14...v1.0.15
 [v1.0.14]: https://github.com/imRahul05/shortliistt/compare/v1.0.13...v1.0.14
 [v1.0.13]: https://github.com/imRahul05/shortliistt/compare/v1.0.12...v1.0.13
