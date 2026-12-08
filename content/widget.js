@@ -866,7 +866,9 @@
   }
   function openStudioOverlay(hash = '') {
     closeStudioOverlay();
-    const url = chrome.runtime.getURL('studio/studio.html' + (hash || ''));
+    let url = '';
+    try { url = chrome.runtime.getURL('studio/studio.html' + (hash || '')); }
+    catch { alive = false; return; }
     const h = document.createElement('shortlist-studio-modal');
     h.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;display:block;';
     if (settings.theme === 'light' || settings.theme === 'dark') h.dataset.theme = settings.theme;
@@ -895,7 +897,7 @@
       @media (prefers-reduced-motion:reduce){.bd,.sh{animation:none!important}}
     </style>
     <div class="bd" id="bd">
-      <div class="sh" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <div class="sh" id="sh" role="dialog" aria-modal="true" aria-label="${esc(title)}">
         <div class="bar">
           <span class="mark">${ICON.mark}</span>
           <span class="ttl">${esc(title)}</span>
@@ -903,10 +905,13 @@
           <button class="btn" id="popout" title="Open in full browser tab">↗ Full tab</button>
           <button class="x" id="close" title="Close (Esc)">${ICON.x}</button>
         </div>
-        <iframe id="frame" src="${esc(url)}" allow="clipboard-read; clipboard-write; language-model; summarizer; proofreader"></iframe>
       </div>
     </div>`;
-    const iframe = sr.getElementById('frame');
+    const iframe = document.createElement('iframe');
+    iframe.id = 'frame';
+    iframe.allow = 'clipboard-read; clipboard-write; language-model; summarizer; proofreader';
+    iframe.src = url;
+    sr.getElementById('sh').appendChild(iframe);
     sr.getElementById('close').addEventListener('click', closeStudioOverlay);
     sr.getElementById('bd').addEventListener('click', e => { if (e.target.id === 'bd') closeStudioOverlay(); });
     sr.getElementById('popout').addEventListener('click', () => {
@@ -970,8 +975,10 @@
   function openPanelDrawer() {
     if (isDrawerOpen()) return;
     if (drawerHost) { drawerHost.remove(); drawerHost = null; drawerClosing = false; }
+    let url = '';
+    try { url = chrome.runtime.getURL('sidepanel/sidepanel.html?drawer=1'); }
+    catch { alive = false; return; }
     try { sessionStorage.setItem('shortlist-drawer-open', '1'); } catch {}
-    const url = chrome.runtime.getURL('sidepanel/sidepanel.html?drawer=1');
     const h = document.createElement('shortlist-panel-drawer');
     h.style.cssText = 'all:initial;position:fixed;top:10px;right:10px;bottom:10px;z-index:2147483646;pointer-events:none;display:block;';
     if (settings.theme === 'light' || settings.theme === 'dark') h.dataset.theme = settings.theme;
@@ -996,16 +1003,19 @@
       iframe{width:100%;flex:1;border:0;display:block;background:var(--bg)}
       @media (prefers-reduced-motion:reduce){.dr{animation:none!important;transition:none!important}}
     </style>
-    <div class="dr" role="complementary" aria-label="Shortlist panel">
+    <div class="dr" id="dr" role="complementary" aria-label="Shortlist panel">
       <div class="bar">
         <span class="mark">${ICON.mark}</span>
         <span class="ttl">Shortlist</span>
         <button class="btn" id="dockNative" title="Open in Chrome Side Panel instead">↗ Side panel</button>
         <button class="x" id="close" title="Close (Esc)">${ICON.x}</button>
       </div>
-      <iframe id="panelFrame" src="${esc(url)}" allow="clipboard-read; clipboard-write; language-model; summarizer; proofreader"></iframe>
     </div>`;
-    const iframe = sr.getElementById('panelFrame');
+    const iframe = document.createElement('iframe');
+    iframe.id = 'panelFrame';
+    iframe.allow = 'clipboard-read; clipboard-write; language-model; summarizer; proofreader';
+    iframe.src = url;
+    sr.getElementById('dr').appendChild(iframe);
     sr.getElementById('close').addEventListener('click', () => closePanelDrawer());
     sr.getElementById('dockNative').addEventListener('click', () => {
       closePanelDrawer();
