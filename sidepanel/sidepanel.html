@@ -286,170 +286,218 @@
 
   <!-- ============ PROFILE ============ -->
   <section id="tab-profile" hidden>
-    <div class="card">
-      <h3>Resumes <span class="count" id="resumeCount"></span></h3>
-      <label id="drop" class="drop">
-        <input type="file" id="fileIn" accept=".pdf,.docx,.txt,.md,application/pdf" hidden>
-        <input type="file" id="addResumeIn" accept=".pdf,.docx,.txt,.md,application/pdf" multiple hidden>
-        <span class="drop-ico" data-icon="upload"></span>
-        <span><b>Upload resume</b> <span class="muted">or drop a file</span></span>
-        <span class="muted small">PDF, DOCX or TXT · up to 12 role variants</span>
-      </label>
-      <div id="fileRow" class="file-row" hidden>
-        <span class="file-ico" data-icon="file"></span>
-        <div class="file-meta"><div id="fileName" class="file-name"></div><div id="fileSub" class="muted small"></div></div>
-        <label class="btn small ghost" for="fileIn">Replace</label>
-        <label class="btn small primary" for="addResumeIn" id="addResumeBtn">+ Add</label>
+    <div class="card prof-hero" id="profileHero">
+      <div class="prof-hero-top">
+        <div class="prof-avatar" id="heroAvatar" aria-hidden="true">?</div>
+        <div class="prof-hero-meta">
+          <div class="prof-hero-name" id="heroName">Your Profile</div>
+          <div class="prof-hero-sub" id="heroSub">Upload a resume or add your details</div>
+        </div>
       </div>
-      <div id="resumeList" class="resume-list" hidden></div>
-      <p id="resumeMultiHint" class="muted small" style="margin:8px 0 0" hidden>Shortlist automatically picks your highest-scoring resume for every job and autofills with it.</p>
-      <div id="parseStatus" class="muted small parse-status"></div>
-      <details id="resumeTextBox">
-        <summary class="small">Extracted text</summary>
-        <textarea id="resumeText" rows="12" class="mono-ta"></textarea>
-        <div class="row" style="margin-top:6px"><button id="saveResumeText" class="btn small">Save text</button><span class="muted small">Fix parsing glitches; matching uses this text.</span></div>
-      </details>
-    </div>
-
-    <div class="card" id="detectCard" hidden>
-      <h3>Experience <span class="count" id="yearsTotal"></span></h3>
-      <ul id="roles" class="roles"></ul>
-      <label class="field" style="margin-top:10px">Override total years <span class="faint">(optional)</span><input type="number" step="0.5" min="0" id="yearsOverride" placeholder=""></label>
-    </div>
-
-    <div class="card" id="skillsCard" hidden>
-      <h3>Skills <span class="count" id="skillCount"></span></h3>
-      <div id="mySkills" class="chips"></div>
-      <div class="add-skill"><input type="text" id="addSkill" list="skillList" placeholder="Add a skill and press Enter"><datalist id="skillList"></datalist></div>
-      <p class="muted small" style="margin:8px 0 0">Detected from your resume. Remove anything wrong; add what is missing.</p>
-    </div>
-
-    <div class="card" id="importCard">
-      <h3>Import <span class="count">no AI · you review first</span></h3>
-      <p class="muted small lead">Add structured details from GitHub and LinkedIn to improve matching and autofill.</p>
-      <div class="imp-src">
-        <span class="imp-logo" aria-hidden="true"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.06-.49.06-.49.81.06 1.23.83 1.23.83.72 1.23 1.88.87 2.34.67.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.83-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg></span>
-        <div class="imp-main"><div class="imp-title">GitHub</div><div class="muted small">Languages, topics and top projects from your public repos.</div></div>
+      <div class="prof-pills" id="heroPills">
+        <span class="prof-pill" id="heroResumes">0 resumes</span>
+        <span class="prof-pill" id="heroYears">0 yrs</span>
+        <span class="prof-pill" id="heroSkills">0 skills</span>
       </div>
-      <div class="imp-row"><input type="text" id="ghUser" placeholder="GitHub username or profile URL"><button class="btn small" id="ghBtn">Import</button></div>
-      <div class="imp-src" style="margin-top:14px">
-        <span class="imp-logo li" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433a2.062 2.062 0 1 1 0-4.125 2.062 2.062 0 0 1 0 4.125zm1.782 13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003z"/></svg></span>
-        <div class="imp-main"><div class="imp-title">LinkedIn data export</div><div class="muted small">Work history with exact dates, education, skills, certifications. Get it from LinkedIn → Settings → Data privacy → <a href="https://www.linkedin.com/mypreferences/d/download-my-data" target="_blank" rel="noopener">Get a copy of your data</a>.</div></div>
+    </div>
+
+    <nav class="prof-subnav" role="tablist" aria-label="Profile sections">
+      <button type="button" class="active" data-pview="resumes">Resumes</button>
+      <button type="button" data-pview="details">Details</button>
+      <button type="button" data-pview="settings">Settings</button>
+      <button type="button" data-pview="data">Data</button>
+    </nav>
+
+    <!-- Sub-view: Resumes & Skills -->
+    <div class="prof-view" data-pview-panel="resumes">
+      <div class="card">
+        <h3>Resumes <span class="count" id="resumeCount"></span></h3>
+        <label id="drop" class="drop">
+          <input type="file" id="fileIn" accept=".pdf,.docx,.txt,.md,application/pdf" hidden>
+          <input type="file" id="addResumeIn" accept=".pdf,.docx,.txt,.md,application/pdf" multiple hidden>
+          <span class="drop-ico" data-icon="upload"></span>
+          <span><b>Upload resume</b> <span class="muted">or drop a file</span></span>
+          <span class="muted small">PDF, DOCX or TXT · up to 12 role variants</span>
+        </label>
+        <div id="fileRow" class="file-row" hidden>
+          <span class="file-ico" data-icon="file"></span>
+          <div class="file-meta"><div id="fileName" class="file-name"></div><div id="fileSub" class="muted small"></div></div>
+          <label class="btn small ghost" for="fileIn">Replace</label>
+          <label class="btn small primary" for="addResumeIn" id="addResumeBtn">+ Add</label>
+        </div>
+        <div id="resumeList" class="resume-list" hidden></div>
+        <p id="resumeMultiHint" class="muted small" style="margin:8px 0 0" hidden>Shortlist automatically picks your highest-scoring resume for every job and autofills with it.</p>
+        <div id="parseStatus" class="muted small parse-status"></div>
+        <details id="resumeTextBox">
+          <summary class="small">Extracted text</summary>
+          <textarea id="resumeText" rows="10" class="mono-ta"></textarea>
+          <div class="row" style="margin-top:6px"><button id="saveResumeText" class="btn small">Save text</button><span class="muted small">Fix parsing glitches; matching uses this text.</span></div>
+        </details>
       </div>
-      <div class="imp-row"><label class="btn small" for="liFile" data-icon-l="upload">Choose ZIP or CSV files</label><input type="file" id="liFile" accept=".zip,.csv,application/zip,text/csv" multiple hidden><span class="muted small" id="liNote"></span></div>
-      <div id="impPreview" class="imp-preview" hidden></div>
+
+      <div class="card collapsible" id="detectCard" hidden>
+        <h3>Experience <span class="count" id="yearsTotal"></span></h3>
+        <ul id="roles" class="roles"></ul>
+        <label class="field" style="margin-top:10px">Override total years <span class="faint">(optional)</span><input type="number" step="0.5" min="0" id="yearsOverride" placeholder=""></label>
+      </div>
+
+      <div class="card collapsible" id="skillsCard" hidden>
+        <h3>Skills <span class="count" id="skillCount"></span></h3>
+        <div id="mySkills" class="chips"></div>
+        <div class="add-skill"><input type="text" id="addSkill" list="skillList" placeholder="Add a skill and press Enter"><datalist id="skillList"></datalist></div>
+        <p class="muted small" style="margin:8px 0 0">Detected from your resume. Remove anything wrong; add what is missing.</p>
+      </div>
+
+      <div class="card collapsible" id="importCard">
+        <h3>Import GitHub / LinkedIn <span class="count">optional</span></h3>
+        <p class="muted small lead">Add structured details from GitHub and LinkedIn to improve matching and autofill.</p>
+        <div class="imp-src">
+          <span class="imp-logo" aria-hidden="true"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.06-.49.06-.49.81.06 1.23.83 1.23.83.72 1.23 1.88.87 2.34.67.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.83-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg></span>
+          <div class="imp-main"><div class="imp-title">GitHub</div><div class="muted small">Languages, topics and top projects from your public repos.</div></div>
+        </div>
+        <div class="imp-row"><input type="text" id="ghUser" placeholder="GitHub username or profile URL"><button class="btn small" id="ghBtn">Import</button></div>
+        <div class="imp-src" style="margin-top:14px">
+          <span class="imp-logo li" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433a2.062 2.062 0 1 1 0-4.125 2.062 2.062 0 0 1 0 4.125zm1.782 13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003z"/></svg></span>
+          <div class="imp-main"><div class="imp-title">LinkedIn data export</div><div class="muted small">Work history with exact dates, education, skills, certifications. Get it from LinkedIn → Settings → Data privacy → <a href="https://www.linkedin.com/mypreferences/d/download-my-data" target="_blank" rel="noopener">Get a copy of your data</a>.</div></div>
+        </div>
+        <div class="imp-row"><label class="btn small" for="liFile" data-icon-l="upload">Choose ZIP or CSV files</label><input type="file" id="liFile" accept=".zip,.csv,application/zip,text/csv" multiple hidden><span class="muted small" id="liNote"></span></div>
+        <div id="impPreview" class="imp-preview" hidden></div>
+      </div>
+
+      <div class="card collapsible" id="structCard" hidden>
+        <h3>Structured profile <span class="count" id="structCount"></span></h3>
+        <div id="structBody"></div>
+      </div>
     </div>
 
-    <div class="card collapsible" id="structCard" hidden>
-      <h3>Structured profile <span class="count" id="structCount"></span></h3>
-      <div id="structBody"></div>
-    </div>
-
-    <div class="card">
-      <h3>Details</h3>
-      <form id="profileForm" autocomplete="off">
-        <div class="photo-row">
-          <div class="photo" id="photoPrev" aria-hidden="true"></div>
-          <div class="photo-main"><div class="imp-title">Photo</div><div class="muted small">Optional. Attached to forms that ask for a photo or headshot.</div>
-            <div class="row" style="margin-top:6px"><label class="btn small" for="photoIn">Upload</label><input type="file" id="photoIn" accept="image/png,image/jpeg,image/webp" hidden><button type="button" class="btn small ghost" id="photoDel" hidden>Remove</button></div></div>
-        </div>
-        <label class="field">Full name<input type="text" name="name"></label>
-        <div class="grid2">
-          <label class="field">Email<input type="email" name="email"></label>
-          <label class="field">Phone<input type="tel" name="phone"></label>
-        </div>
-        <div class="grid2">
-          <label class="field">Target title<input type="text" name="targetTitle" placeholder="Senior Software Engineer"></label>
-          <label class="field">Location<input type="text" name="location" placeholder="City, Country"></label>
-        </div>
-        <div class="grid2">
-          <label class="field">Current company<input type="text" name="currentCompany"></label>
-          <label class="field">Notice period<input type="text" name="noticePeriod" placeholder="30 days"></label>
-        </div>
-        <div class="grid2">
-          <label class="field">Current salary / CTC<input type="text" name="currentSalary" placeholder="e.g. 12 LPA or $90k"></label>
-          <label class="field">Expected salary / CTC<input type="text" name="expectedSalary" placeholder="e.g. 18 LPA or $120k"></label>
-        </div>
-        <label class="field">LinkedIn<input type="url" name="linkedin"></label>
-        <div class="grid2">
-          <label class="field">GitHub<input type="url" name="github"></label>
-          <label class="field">Portfolio<input type="url" name="portfolio"></label>
-        </div>
-      </form>
-      <div class="muted small" id="profileSaved"></div>
-    </div>
-
-    <div class="card">
-      <h3>Settings</h3>
-      <label class="toggle"><span>Floating score card on job pages</span><input type="checkbox" id="setWidget"></label>
-      <label class="toggle"><span>Panel display</span>
-        <select id="panelMode"><option value="drawer">In-page slide-over drawer</option><option value="sidepanel">Chrome side panel</option></select></label>
-      <label class="toggle"><span>Widget style</span>
-        <select id="widgetStyle"><option value="dock">Magnetic right-edge dock</option><option value="card">Floating corner card</option></select></label>
-      <label class="toggle"><span>Inline match badges on job search lists</span><input type="checkbox" id="setListBadges"></label>
-      <label class="toggle"><span>Inline ✨ Draft button in form textareas</span><input type="checkbox" id="inlineDraft"></label>
-      <div class="sched-box">
-        <label class="toggle"><span>Weekly / daily apply reminder</span><input type="checkbox" id="schedEnabled"></label>
-        <div id="schedControls" class="sched-controls" hidden>
-          <div class="day-chips" id="schedDays" role="group" aria-label="Reminder days">
-            <button type="button" class="day-chip" data-day="0">Sun</button>
-            <button type="button" class="day-chip" data-day="1">Mon</button>
-            <button type="button" class="day-chip" data-day="2">Tue</button>
-            <button type="button" class="day-chip" data-day="3">Wed</button>
-            <button type="button" class="day-chip" data-day="4">Thu</button>
-            <button type="button" class="day-chip" data-day="5">Fri</button>
-            <button type="button" class="day-chip" data-day="6">Sat</button>
+    <!-- Sub-view: Candidate Details -->
+    <div class="prof-view" data-pview-panel="details" hidden>
+      <div class="card">
+        <h3>Candidate details</h3>
+        <form id="profileForm" autocomplete="off">
+          <div class="photo-row">
+            <div class="photo" id="photoPrev" aria-hidden="true"></div>
+            <div class="photo-main"><div class="imp-title">Photo</div><div class="muted small">Optional. Attached to forms that ask for a photo or headshot.</div>
+              <div class="row" style="margin-top:6px"><label class="btn small" for="photoIn">Upload</label><input type="file" id="photoIn" accept="image/png,image/jpeg,image/webp" hidden><button type="button" class="btn small ghost" id="photoDel" hidden>Remove</button></div></div>
           </div>
-          <div class="sched-time-row">
-            <input type="time" id="schedTime" value="09:00" aria-label="Reminder time">
-            <button type="button" class="btn small ghost" id="schedTestBtn">Test notification</button>
+
+          <div class="prof-group-lbl">Contact</div>
+          <label class="field">Full name<input type="text" name="name"></label>
+          <div class="grid2">
+            <label class="field">Email<input type="email" name="email"></label>
+            <label class="field">Phone<input type="tel" name="phone"></label>
           </div>
-          <div class="muted small" id="schedSummary"></div>
+
+          <div class="prof-group-lbl">Role &amp; Compensation</div>
+          <div class="grid2">
+            <label class="field">Target title<input type="text" name="targetTitle" placeholder="Senior Software Engineer"></label>
+            <label class="field">Location<input type="text" name="location" placeholder="City, Country"></label>
+          </div>
+          <div class="grid2">
+            <label class="field">Current company<input type="text" name="currentCompany"></label>
+            <label class="field">Notice period<input type="text" name="noticePeriod" placeholder="30 days"></label>
+          </div>
+          <div class="grid2">
+            <label class="field">Current salary / CTC<input type="text" name="currentSalary" placeholder="e.g. 12 LPA or $90k"></label>
+            <label class="field">Expected salary / CTC<input type="text" name="expectedSalary" placeholder="e.g. 18 LPA or $120k"></label>
+          </div>
+
+          <div class="prof-group-lbl">Links</div>
+          <label class="field">LinkedIn<input type="url" name="linkedin"></label>
+          <div class="grid2">
+            <label class="field">GitHub<input type="url" name="github"></label>
+            <label class="field">Portfolio<input type="url" name="portfolio"></label>
+          </div>
+        </form>
+        <div class="muted small" id="profileSaved"></div>
+      </div>
+    </div>
+
+    <!-- Sub-view: Settings -->
+    <div class="prof-view" data-pview-panel="settings" hidden>
+      <div class="card">
+        <h3>Display &amp; Workflow</h3>
+        <label class="toggle"><span>Floating score card on job pages</span><input type="checkbox" id="setWidget"></label>
+        <label class="toggle"><span>Panel display</span>
+          <select id="panelMode"><option value="drawer">In-page slide-over drawer</option><option value="sidepanel">Chrome side panel</option></select></label>
+        <label class="toggle"><span>Widget style</span>
+          <select id="widgetStyle"><option value="dock">Magnetic right-edge dock</option><option value="card">Floating corner card</option></select></label>
+        <label class="toggle"><span>Card position</span>
+          <select id="setPos"><option value="br">Bottom right</option><option value="bl">Bottom left</option><option value="tr">Top right</option><option value="tl">Top left</option></select></label>
+        <label class="toggle"><span>Inline match badges on job lists</span><input type="checkbox" id="setListBadges"></label>
+        <label class="toggle"><span>Inline ✨ Draft in form textareas</span><input type="checkbox" id="inlineDraft"></label>
+        <label class="toggle"><span>Appearance</span>
+          <select id="setTheme"><option value="system">Match browser</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+      </div>
+
+      <div class="card">
+        <h3>Resume Export &amp; Routine</h3>
+        <label class="toggle"><span>Resume filename</span>
+          <select id="setNameFmt"><option value="name_role">Name + Role</option><option value="name">Name only</option><option value="name_company">Name + Company</option><option value="name_jobid">Name + Job ID</option></select></label>
+        <div class="sched-box">
+          <label class="toggle"><span>Weekly / daily apply reminder</span><input type="checkbox" id="schedEnabled"></label>
+          <div id="schedControls" class="sched-controls" hidden>
+            <div class="day-chips" id="schedDays" role="group" aria-label="Reminder days">
+              <button type="button" class="day-chip" data-day="0">Sun</button>
+              <button type="button" class="day-chip" data-day="1">Mon</button>
+              <button type="button" class="day-chip" data-day="2">Tue</button>
+              <button type="button" class="day-chip" data-day="3">Wed</button>
+              <button type="button" class="day-chip" data-day="4">Thu</button>
+              <button type="button" class="day-chip" data-day="5">Fri</button>
+              <button type="button" class="day-chip" data-day="6">Sat</button>
+            </div>
+            <div class="sched-time-row">
+              <input type="time" id="schedTime" value="09:00" aria-label="Reminder time">
+              <button type="button" class="btn small ghost" id="schedTestBtn">Test notification</button>
+            </div>
+            <div class="muted small" id="schedSummary"></div>
+          </div>
         </div>
       </div>
-      <label class="toggle"><span>Card position</span>
-        <select id="setPos"><option value="br">Bottom right</option><option value="bl">Bottom left</option><option value="tr">Top right</option><option value="tl">Top left</option></select></label>
-      <label class="toggle"><span>Appearance</span>
-        <select id="setTheme"><option value="system">Match browser</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
-      <label class="toggle"><span>Resume filename</span>
-        <select id="setNameFmt"><option value="name_role">Name + Role</option><option value="name">Name only</option><option value="name_company">Name + Company</option><option value="name_jobid">Name + Job ID</option></select></label>
-      <label class="toggle"><span>Use AI features (Chrome built-in, free)</span><input type="checkbox" id="setAI"></label>
-      <label class="toggle"><span>AI engine</span><select id="aiProvider"><option value="auto">Auto (Local MLX/Ollama → Chrome Nano)</option><option value="local">Local LLM (Apple MLX / LM Studio / Ollama)</option><option value="chrome">Chrome built-in AI (Nano)</option></select></label>
-      <div id="localAiBox" class="local-ai-box">
-        <div class="local-ai-row"><input type="url" id="localAiUrl" placeholder="http://127.0.0.1:8080/v1" title="OpenAI-compatible local server URL"><button type="button" class="btn small" id="localAiDetectBtn">Detect</button></div>
-        <input type="text" id="localAiModel" list="localAiModels" placeholder="Auto-detect model (e.g. mlx-community/gemma-4-12B-it-4bit)"><datalist id="localAiModels"></datalist>
-        <div id="localAiStatus" class="muted small"></div>
+
+      <div class="card">
+        <h3>AI Engine</h3>
+        <label class="toggle"><span>Use AI features (free, local)</span><input type="checkbox" id="setAI"></label>
+        <label class="toggle"><span>AI engine</span><select id="aiProvider"><option value="auto">Auto (Local MLX/Ollama → Chrome Nano)</option><option value="local">Local LLM (Apple MLX / LM Studio / Ollama)</option><option value="chrome">Chrome built-in AI (Nano)</option></select></label>
+        <div id="localAiBox" class="local-ai-box">
+          <div class="local-ai-row"><input type="url" id="localAiUrl" placeholder="http://127.0.0.1:8080/v1" title="OpenAI-compatible local server URL"><button type="button" class="btn small" id="localAiDetectBtn">Detect</button></div>
+          <input type="text" id="localAiModel" list="localAiModels" placeholder="Auto-detect model (e.g. mlx-community/Fara1.5-9B-8bit)"><datalist id="localAiModels"></datalist>
+          <div id="localAiStatus" class="muted small"></div>
+        </div>
+        <p id="aiSetup" class="muted small" style="margin:8px 0 0"></p>
+        <details class="req-box" id="aiReqBox">
+          <summary>Device requirements for Chrome AI</summary>
+          <ul class="req-list">
+            <li><b>OS</b> Windows 10 or 11, macOS 13 (Ventura) or later, Linux, or ChromeOS on a Chromebook Plus. Not available on Android or iOS.</li>
+            <li><b>Disk</b> At least 22 GB free on the drive with your Chrome profile. Chrome removes the model if free space drops below 10 GB.</li>
+            <li><b>Hardware</b> A GPU with more than 4 GB of video memory, <i>or</i> 16 GB of RAM and 4+ CPU cores.</li>
+            <li><b>Network</b> An unmetered connection for the one-time model download.</li>
+          </ul>
+          <div class="dev-check" id="devCheck"></div>
+          <p class="muted small" style="margin:6px 0 0">Source: Chrome for Developers, “Get started with built-in AI”. Matching, tailoring and autofill work without AI.</p>
+        </details>
       </div>
-      <p id="aiSetup" class="muted small" style="margin:8px 0 0"></p>
-      <details class="req-box" id="aiReqBox">
-        <summary>Device requirements for AI</summary>
-        <ul class="req-list">
-          <li><b>OS</b> Windows 10 or 11, macOS 13 (Ventura) or later, Linux, or ChromeOS on a Chromebook Plus. Not available on Android or iOS.</li>
-          <li><b>Disk</b> At least 22 GB free on the drive with your Chrome profile. Chrome removes the model if free space drops below 10 GB.</li>
-          <li><b>Hardware</b> A GPU with more than 4 GB of video memory, <i>or</i> 16 GB of RAM and 4+ CPU cores.</li>
-          <li><b>Network</b> An unmetered connection for the one-time model download.</li>
-        </ul>
-        <div class="dev-check" id="devCheck"></div>
-        <p class="muted small" style="margin:6px 0 0">Source: Chrome for Developers, “Get started with built-in AI”. Matching, tailoring and autofill work without AI.</p>
-      </details>
     </div>
 
-    <div class="card" id="storageCard">
-      <h3>Storage <span class="count" id="stTotal"></span></h3>
-      <p class="muted small lead">What Shortlist keeps in this browser. Clear anything you no longer need.</p>
-      <div id="stRows" class="st-rows"></div>
-      <div class="st-model"><div><b>Chrome’s AI model</b><div class="muted small">Gemini Nano is stored and managed by Chrome, not Shortlist (a few GB, shared by every site and extension that uses it).</div></div><button class="btn small ghost" id="stModel">Details</button></div>
-    </div>
-
-    <div class="card">
-      <h3>Privacy</h3>
-      <p class="muted small lead">No accounts, keys or servers. Everything is stored in this browser only. AI features use Chrome’s built-in Gemini Nano, which runs on your device.</p>
-      <div class="backup">
-        <div class="imp-title">Backup &amp; restore</div>
-        <div class="muted small">Moving to a new version or computer? Export everything (resume, profile, tracker, drafts, saved logins) to a file, then import it.</div>
-        <div class="row" style="margin-top:8px"><button id="bkExport" class="btn small" data-icon-l="download">Export data</button><label class="btn small ghost" for="bkImport" data-icon-l="upload">Import data</label><input type="file" id="bkImport" accept="application/json,.json" hidden></div>
+    <!-- Sub-view: Data & Privacy -->
+    <div class="prof-view" data-pview-panel="data" hidden>
+      <div class="card" id="storageCard">
+        <h3>Storage <span class="count" id="stTotal"></span></h3>
+        <p class="muted small lead">What Shortlist keeps in this browser. Clear anything you no longer need.</p>
+        <div id="stRows" class="st-rows"></div>
+        <div class="st-model"><div><b>Chrome’s AI model</b><div class="muted small">Gemini Nano is stored and managed by Chrome, not Shortlist (a few GB, shared by every site and extension that uses it).</div></div><button class="btn small ghost" id="stModel">Details</button></div>
       </div>
-      <div class="row"><button id="wipe" class="btn small">Delete all my data</button><a class="btn small ghost" href="https://shortliistt.vercel.app/privacy" target="_blank" rel="noopener">Privacy policy</a></div>
+
+      <div class="card">
+        <h3>Backup &amp; Privacy</h3>
+        <p class="muted small lead">No accounts, keys or servers. Everything stays in this browser only.</p>
+        <div class="backup">
+          <div class="imp-title">Backup &amp; restore</div>
+          <div class="muted small">Moving to a new version or computer? Export everything (resume, profile, tracker, drafts, saved logins) to a file, then import it.</div>
+          <div class="row" style="margin-top:8px"><button id="bkExport" class="btn small" data-icon-l="download">Export data</button><label class="btn small ghost" for="bkImport" data-icon-l="upload">Import data</label><input type="file" id="bkImport" accept="application/json,.json" hidden></div>
+        </div>
+        <div class="row" style="margin-top:12px"><button id="wipe" class="btn small danger-outline">Delete all my data</button><a class="btn small ghost" href="https://shortliistt.vercel.app/privacy" target="_blank" rel="noopener">Privacy policy</a></div>
+      </div>
     </div>
   </section>
 </main>

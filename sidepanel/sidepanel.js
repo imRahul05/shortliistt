@@ -57,7 +57,7 @@ $$('[data-icon]').forEach(el => (el.innerHTML = ICON[el.dataset.icon] || ''));
 $$('[data-icon-l]').forEach(el => el.insertAdjacentHTML('afterbegin', ICON[el.dataset.iconL] || ''));
 
 /* ---------------- Collapsible cards ---------------- */
-const DEFAULT_COLLAPSED = new Set(['cBrief', 'aiReqCard', 'cFacts', 'cKw', 'cFix']);
+const DEFAULT_COLLAPSED = new Set(['cBrief', 'aiReqCard', 'cFacts', 'cKw', 'cFix', 'importCard']);
 let collapsed = {};
 try { collapsed = JSON.parse(localStorage.getItem('sl-collapsed') || '{}'); } catch {}
 $$('.card.collapsible').forEach(card => {
@@ -73,17 +73,42 @@ $$('.card.collapsible').forEach(card => {
   });
 });
 
-/* ---------------- Tabs ---------------- */
+/* ---------------- Tabs & Profile sub-nav ---------------- */
+function showProfileView(name) {
+  const valid = ['resumes', 'details', 'settings', 'data'].includes(name) ? name : 'resumes';
+  $$('.prof-subnav button[data-pview]').forEach(b => {
+    const active = b.dataset.pview === valid;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-selected', String(active));
+  });
+  $$('[data-pview-panel]').forEach(p => (p.hidden = p.dataset.pviewPanel !== valid));
+  try { sessionStorage.setItem('sl-pview', valid); } catch {}
+  if (valid === 'data' && typeof renderStorage === 'function') renderStorage();
+}
+$$('.prof-subnav button[data-pview]').forEach(b => b.addEventListener('click', () => showProfileView(b.dataset.pview)));
+try {
+  const savedPv = sessionStorage.getItem('sl-pview');
+  if (savedPv) showProfileView(savedPv);
+} catch {}
+
 function showTab(name) {
   $$('.seg button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   $$('main > section').forEach(s => (s.hidden = s.id !== `tab-${name}`));
   if (name === 'apply') { autoLetter(); refreshForm(); refreshQueue(); }
   if (name === 'agent') refreshAgent();
   if (name === 'tracker') renderTracker();
+  if (name === 'profile') {
+    if (!S.resume?.text) showProfileView('resumes');
+    renderProfileHero();
+  }
 }
 $$('.seg button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
 document.addEventListener('click', e => {
-  const g = e.target.closest('[data-goto]'); if (g) showTab(g.dataset.goto);
+  const g = e.target.closest('[data-goto]');
+  if (g) {
+    showTab(g.dataset.goto);
+    if (g.dataset.goto === 'profile' && g.dataset.pview) showProfileView(g.dataset.pview);
+  }
   const c = e.target.closest('[data-copy]'); if (c) navigator.clipboard.writeText($('#' + c.dataset.copy).value).then(() => toast('Copied'));
 });
 
@@ -1517,7 +1542,7 @@ function renderResume() {
       }).join('');
     }
   }
-  if (!r?.text) return;
+  if (!r?.text) { renderProfileHero(); return; }
   $('#fileName').textContent = r.fileName || 'Pasted resume';
   const kinds = (r.sections || []).map(s => s.title);
   $('#fileSub').textContent = `${r.text.split(/\s+/).length} words · ${kinds.length ? kinds.join(', ') : 'no sections found'}`;
@@ -1535,6 +1560,7 @@ function renderResume() {
   $('#yearsOverride').placeholder = total ? `${Math.round(total / 1.2) / 10} detected` : 'e.g. 3';
   $('#yearsOverride').value = S.profile.yearsExperience ?? '';
   renderSkills();
+  renderProfileHero();
 }
 $('#resumeList')?.addEventListener('click', async e => {
   const del = e.target.closest('[data-rdel]');
@@ -1594,6 +1620,7 @@ function renderSkills() {
   const items = mySkills();
   $('#skillCount').textContent = items.length || '';
   $('#mySkills').innerHTML = items.map(([n, src]) => `<span class="chip" data-skill="${esc(n)}">${esc(n)}${src === 'ai' ? ' <span class="ai">AI</span>' : src === 'github' ? ' <span class="src" title="From GitHub">GH</span>' : src === 'linkedin' ? ' <span class="src" title="From LinkedIn">in</span>' : ''}<button class="x" title="Remove">×</button></span>`).join('') || '<span class="muted small">No skills detected yet.</span>';
+  renderProfileHero();
 }
 async function addSkill(name) {
   name = name.trim(); if (!name) return;
@@ -1719,14 +1746,65 @@ $('#structBody').addEventListener('click', async e => {
   await save({ profileData: pd }); renderStructured(); renderResume(); rescore();
 });
 
-/* ---------------- Profile: details & settings ---------------- */
+/* ---------------- Profile: hero summary, details & settings ---------------- */
+let cachedPhotoUrl = '';
+function renderProfileHero(photoUrl) {
+  if (typeof photoUrl === 'string') cachedPhotoUrl = photoUrl;
+  const hero = $('#profileHero');
+  if (!hero) return;
+  const p = S.profile || {};
+  const pool = allResumes(S.resume, S.resumes);
+  const r = S.resume || pool[0] || null;
+  const name = (p.name || '').trim() || 'Your Profile';
+  const subParts = [p.targetTitle, p.location].map(x => (x || '').trim()).filter(Boolean);
+  const sub = subParts.join(' · ') || (p.email || '').trim() || (r?.text ? 'Add your target role & details in Details' : 'Upload a resume or add your details');
+
+  $('#heroName').textContent = name;
+  $('#heroSub').textContent = sub;
+
+  const av = $('#heroAvatar');
+  if (cachedPhotoUrl) {
+    av.style.backgroundImage = `url("${cachedPhotoUrl}")`;
+    av.classList.add('has-photo');
+    av.textContent = '';
+  } else {
+    av.style.backgroundImage = '';
+    av.classList.remove('has-photo');
+    const initials = (p.name || '').trim().split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('');
+    av.textContent = initials || '?';
+  }
+
+  const resCount = pool.length;
+  const resEl = $('#heroResumes');
+  resEl.textContent = `${resCount} ${resCount === 1 ? 'resume' : 'resumes'}`;
+  resEl.classList.toggle('has-val', resCount > 0);
+
+  let yrs = 0;
+  if (r?.text) {
+    const cy = candidateYears(r.text, r.sections, p.yearsExperience, r.detected?.aiYears, S.profileData?.years);
+    yrs = Number(cy?.years) || 0;
+  } else if (p.yearsExperience) {
+    yrs = Number(p.yearsExperience) || 0;
+  }
+  const yrsEl = $('#heroYears');
+  yrsEl.textContent = yrs ? `${yrs} ${yrs === 1 ? 'yr' : 'yrs'}` : '0 yrs';
+  yrsEl.classList.toggle('has-val', yrs > 0);
+
+  const skillCount = r?.text ? mySkills().length : (S.profileData?.skills?.length || 0);
+  const skEl = $('#heroSkills');
+  skEl.textContent = `${skillCount} ${skillCount === 1 ? 'skill' : 'skills'}`;
+  skEl.classList.toggle('has-val', skillCount > 0);
+}
+
 function fillProfileForm() {
   for (const el of $('#profileForm').elements) if (el.name && document.activeElement !== el) el.value = S.profile[el.name] ?? '';
   if (!$('#ghUser').value && S.profile.github) $('#ghUser').value = githubUsername(S.profile.github);
+  renderProfileHero();
 }
 $('#profileForm').addEventListener('input', debounce(async () => {
   for (const el of $('#profileForm').elements) if (el.name) S.profile[el.name] = el.value.trim();
   await save({ profile: S.profile });
+  renderProfileHero();
   $('#profileSaved').textContent = 'Saved';
   setTimeout(() => ($('#profileSaved').textContent = ''), 1200);
   rescore();
@@ -1964,6 +2042,7 @@ async function renderPhoto() {
   $('#photoPrev').style.backgroundImage = photo?.dataURL ? `url("${photo.dataURL}")` : '';
   $('#photoPrev').textContent = photo?.dataURL ? '' : '👤';
   $('#photoDel').hidden = !photo?.dataURL;
+  renderProfileHero(photo?.dataURL || '');
 }
 $('#photoIn').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
