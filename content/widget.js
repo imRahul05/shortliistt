@@ -45,11 +45,12 @@
     document.documentElement.appendChild(f);
   } catch {}
 
-  /* ---------- shadow host ---------- */
+  /* ---------- shadow host (pure DOM, Trusted-Types safe on LinkedIn strict CSP) ---------- */
   const host = document.createElement('shortlist-card');
   host.style.cssText = 'all:initial;position:fixed;z-index:2147483646;';
   const root = host.attachShadow({ mode: 'open' });
-  root.innerHTML = `<style>
+  const baseStyle = document.createElement('style');
+  baseStyle.textContent = `
     :host{--aibg:#eef3ff;--aifg:#16244a;--ailine:#d6e1fb;--bg:#fff;--fg:#0a0a0b;--mut:#6b6b74;--line:#e6e6ea;--soft:#f4f4f6;--good:#12804a;--goodbg:#e9f7ef;--warn:#b25e09;--warnbg:#fdf3e6;--bad:#c0322b;--badbg:#fdecea;--shadow:0 1px 2px rgba(0,0,0,.06),0 8px 28px rgba(0,0,0,.12)}
     @media (prefers-color-scheme:dark){:host(:not([data-theme=light])){--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25;--good:#3ccf86;--goodbg:#12301f;--warn:#f0a542;--warnbg:#33240f;--bad:#f2706a;--badbg:#3a1614;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 30px rgba(0,0,0,.5);--aibg:#152342;--aifg:#dbe6ff;--ailine:#22386a}}
     :host([data-theme=dark]){--bg:#16161a;--fg:#f2f2f4;--mut:#9b9ba6;--line:#2a2a31;--soft:#1f1f25;--good:#3ccf86;--goodbg:#12301f;--warn:#f0a542;--warnbg:#33240f;--bad:#f2706a;--badbg:#3a1614;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 30px rgba(0,0,0,.5);--aibg:#152342;--aifg:#dbe6ff;--ailine:#22386a}
@@ -144,9 +145,66 @@
     .swap-box .btns{margin-top:7px}
     .swap-box .btn{height:28px;font-size:11.5px}
     .spin{width:12px;height:12px;border:1.75px solid currentColor;border-right-color:transparent;border-radius:50%;display:inline-block;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:6px}
-    @keyframes sp{to{transform:rotate(360deg)}}
-  </style><div class="wrap" id="w"></div>`;
-  const W = root.getElementById('w');
+    @keyframes sp{to{transform:rotate(360deg)}}`;
+  const W = document.createElement('div');
+  W.className = 'wrap';
+  W.id = 'w';
+  root.append(baseStyle, W);
+
+  // Trusted-Types-safe HTML setter: uses native innerHTML when allowed, and falls back to pure DOM nodes on strict CSP sites (e.g. LinkedIn).
+  const SVG_TAGS = new Set(['svg', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'g']);
+  const VOID_TAGS = new Set(['br', 'hr', 'img', 'input', 'path', 'circle', 'rect', 'line']);
+  const decodeEnt = s => s.replace(/&(#x?[0-9a-f]+|amp|lt|gt|quot|#39|nbsp);/gi, (_, e) => {
+    const l = e.toLowerCase();
+    if (l === 'amp') return '&';
+    if (l === 'lt') return '<';
+    if (l === 'gt') return '>';
+    if (l === 'quot') return '"';
+    if (l === '#39') return "'";
+    if (l === 'nbsp') return '\u00a0';
+    if (l.startsWith('#x')) return String.fromCodePoint(parseInt(l.slice(2), 16));
+    if (l.startsWith('#')) return String.fromCodePoint(parseInt(l.slice(1), 10));
+    return _;
+  });
+  let ttBlocked = false;
+  function setHtml(el, html) {
+    if (!ttBlocked) {
+      try { el.innerHTML = html; return; }
+      catch { ttBlocked = true; }
+    }
+    const frag = document.createDocumentFragment();
+    const stack = [frag];
+    const tokRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^<>]*?)?)(\/?)>|([^<]+)/g;
+    let m;
+    while ((m = tokRe.exec(String(html || '')))) {
+      if (m[5] != null) {
+        stack[stack.length - 1].appendChild(document.createTextNode(decodeEnt(m[5])));
+        continue;
+      }
+      const closing = m[1] === '/';
+      const tag = m[2].toLowerCase();
+      const attrStr = m[3] || '';
+      const selfClose = m[4] === '/' || VOID_TAGS.has(tag);
+      if (closing) {
+        for (let i = stack.length - 1; i > 0; i--) {
+          if (stack[i].nodeName.toLowerCase() === tag) { stack.length = i; break; }
+        }
+        continue;
+      }
+      const inSvg = SVG_TAGS.has(tag) || stack[stack.length - 1].namespaceURI === 'http://www.w3.org/2000/svg';
+      const node = inSvg ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag);
+      const attrRe = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+      let am;
+      while ((am = attrRe.exec(attrStr))) {
+        const k = am[1];
+        const v = am[2] ?? am[3] ?? am[4] ?? '';
+        try { node.setAttribute(k, decodeEnt(v)); } catch {}
+      }
+      stack[stack.length - 1].appendChild(node);
+      if (!selfClose) stack.push(node);
+    }
+    el.replaceChildren(frag);
+  }
 
   const ICON = {
     mark: '<svg viewBox="0 0 24 24" fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
@@ -326,32 +384,32 @@
     if (r.state === 'noresume') {
       state = r;
       if (minimized) {
-        W.innerHTML = isDock()
+        setHtml(W, isDock()
           ? renderDockTab({ label: 'Shortlist', title: 'Shortlist — Add resume', icon: ICON.spark })
-          : `<button class="pill" data-a="expand" title="Shortlist — Add resume"><span class="mark">${ICON.mark}</span>Shortlist</button>`;
+          : `<button class="pill" data-a="expand" title="Shortlist — Add resume"><span class="mark">${ICON.mark}</span>Shortlist</button>`);
         place();
         return;
       }
-      W.innerHTML = `<div class="card"><div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span><button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide">${ICON.x}</button></div>
+      setHtml(W, `<div class="card"><div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span><button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide">${ICON.x}</button></div>
         <div class="body"><div class="job">${esc(job.title)}</div><div class="sub">Job detected${job.company ? ' · ' + esc(job.company) : ''}</div>
         <p class="muted" style="margin-top:8px;font-size:12px">Add your resume once to see how well you match every job you open.</p>
-        <button class="btn" data-a="open">Add resume ${ICON.arrow}</button></div></div>`;
+        <button class="btn" data-a="open">Add resume ${ICON.arrow}</button></div></div>`);
       requestAnimationFrame(() => { if (host.isConnected) place(); });
       return;
     }
     state = r;
     const [fg, bg] = tone(r.score);
     if (minimized) {
-      W.innerHTML = isDock()
+      setHtml(W, isDock()
         ? renderDockTab({ score: r.score, fg, label: 'Shortlist', title: `Shortlist — ${r.score}% · ${r.verdict}` })
-        : `<button class="pill" data-a="expand" title="Shortlist — ${esc(r.verdict)}"><span class="mark">${ICON.mark}</span>${r.score}%<span class="dot" style="background:${fg}"></span></button>`;
+        : `<button class="pill" data-a="expand" title="Shortlist — ${esc(r.verdict)}"><span class="mark">${ICON.mark}</span>${r.score}%<span class="dot" style="background:${fg}"></span></button>`);
       place();
       return;
     }
     const missing = r.missing.slice(0, 4);
     pageApplyAct = r.app?.status === 'applied' ? null : findApplyButton();
     const formPill = form ? `<button class="head-pill" data-a="show-form" style="color:var(--good);background:var(--goodbg)" title="Back to application autofill">Autofill</button>` : '';
-    W.innerHTML = `<div class="card">
+    setHtml(W, `<div class="card">
       <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span>${formPill}
         <button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide on this page">${ICON.x}</button></div>
       <div class="body">
@@ -369,7 +427,7 @@
         <div class="btns" style="${pageApplyAct ? 'margin-top:6px' : ''}"><button class="btn ai" data-a="ai">${ICON.spark} AI insights</button><button class="btn" data-a="open">Full report ${ICON.arrow}</button></div>
         <div class="track">${r.app && r.app.status !== 'saved' ? `<span class="ok">✓ ${r.app.status === 'applied' ? `Applied ${r.app.appliedAt ? ago(r.app.appliedAt) : ''}` : esc(STATUS[r.app.status] || r.app.status)}</span><button class="lnk" data-a="open">Update</button>` : `<button class="lnk" data-a="applied">✓ Mark as applied</button><span class="muted">tracks it &amp; reminds you in a week</span>`}</div>
         ${aiHtml ? `<div class="ai-box">${aiHtml}</div>` : ''}
-      </div></div>`;
+      </div></div>`);
     requestAnimationFrame(() => { if (host.isConnected) place(); });
   }
 
@@ -493,15 +551,15 @@
       const scoreBit = state?.score != null ? ` · ${state.score}%` : '';
       if (isDock()) {
         const fg = state?.score != null ? tone(state.score)[0] : 'var(--good)';
-        W.innerHTML = renderDockTab({
+        setHtml(W, renderDockTab({
           score: state?.score ?? null,
           fg,
           label: 'Autofill',
           title: `Shortlist — ${KIND_TEXT[form.kind] || 'Autofill'}${scoreBit}`,
           icon: ICON.bolt,
-        });
+        }));
       } else {
-        W.innerHTML = `<button class="pill" data-a="expand" title="Shortlist — ${esc(KIND_TEXT[form.kind] || 'Autofill')}"><span class="mark">${ICON.mark}</span>Autofill${scoreBit}</button>`;
+        setHtml(W, `<button class="pill" data-a="expand" title="Shortlist — ${esc(KIND_TEXT[form.kind] || 'Autofill')}"><span class="mark">${ICON.mark}</span>Autofill${scoreBit}</button>`);
       }
       place();
       return;
@@ -555,7 +613,7 @@
       const [fg, bg] = tone(state.score);
       scorePill = `<button class="head-pill" data-a="show-score" style="color:${fg};background:${bg}" title="View job match score & AI insights">${state.score}% match</button>`;
     }
-    W.innerHTML = `<div class="card">
+    setHtml(W, `<div class="card">
       <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span>${scorePill}<button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide on this page">${ICON.x}</button></div>
       <div class="body">
         <div class="job">${esc(heading)}</div>
@@ -565,7 +623,7 @@
         ${mainBtns}
         ${renderCoverBox()}
         ${formNote ? `<div class="note">${formNote}</div>` : ''}
-      </div></div>`;
+      </div></div>`);
     requestAnimationFrame(() => { if (host.isConnected) place(); });
   }
   async function runCoverLetter(userPrompt = '') {
@@ -775,7 +833,7 @@
     if (!confirmNote) { t?.remove(); if (!state && !form) hide(); return; }
     mount();
     if (!t) { t = document.createElement('div'); t.id = 'confirm'; t.className = 'toast'; W.after(t); }
-    t.innerHTML = confirmNote;
+    setHtml(t, confirmNote);
   }
   async function checkConfirmation() {
     if (!alive || confirmedUrl === location.href || Date.now() - lastConfirmCheck < 1500) return;

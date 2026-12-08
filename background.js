@@ -63,8 +63,14 @@ chrome.action.onClicked.addListener(tab => {
       }
       return;
     }
-    chrome.tabs.sendMessage(tabId, { type: 'toggle-panel-drawer' }, { frameId: 0 }).catch(() => {
-      chrome.tabs.create({ url: chrome.runtime.getURL('sidepanel/sidepanel.html') }).catch(() => {});
+    chrome.tabs.sendMessage(tabId, { type: 'toggle-panel-drawer' }, { frameId: 0 }).catch(async () => {
+      try {
+        await chrome.scripting.executeScript({ target: { tabId }, files: ['content/extract.js', 'content/widget.js'] });
+        await chrome.tabs.sendMessage(tabId, { type: 'toggle-panel-drawer' }, { frameId: 0 });
+      } catch {
+        // Only if Chrome blocks scripting on this page (e.g. Chrome Web Store), fall back to native side panel — never a new tab.
+        openNativeSidePanel(tabId).catch(() => {});
+      }
     });
     return;
   }
