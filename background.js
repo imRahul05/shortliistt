@@ -3,7 +3,7 @@ import { analyzeJob, matchJob, scoreJobCard, pickBestResume, allResumes, effecti
 import { parseResumeModel, modelToText, modelSections, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, missingFromResume, addEntry, dedupeModel } from './lib/resume-model.js';
 import { modelToDocx, letterToDocx } from './lib/docx.js';
 import { templateLetter, defaultLetterMeta, relevantEntries } from './lib/letter.js';
-import { aiAvailability, aiCoverLetter, aiShortAnswer, ask, downloadModel, getActiveAIEngine, probeLocalAI, clearLocalAICache, aiMapFormFields, askVisualStep } from './lib/ai.js';
+import { aiAvailability, aiCoverLetter, aiShortAnswer, ask, downloadModel, getActiveAIEngine, probeLocalAI, clearLocalAICache, aiMapFormFields, askVisualStep, needsExtractionClean, aiNormalizeJobMeta } from './lib/ai.js';
 import { sanitizeCompany } from './lib/ai-guide.js';
 import { scanForm, autofillPage, clickAction, scrollToField, fillCoverLetter, generatePassword, executeVisualAction } from './lib/autofill.js';
 import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from './lib/screening.js';
@@ -1328,38 +1328,69 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 
   if (msg?.type === 'match' && msg.job) {
     (async () => {
-      const { resume, resumes = [], profile = {}, profileData = {}, tailored = {} } = await data();
+      const { resume, resumes = [], profile = {}, profileData = {}, tailored = {}, settings = {} } = await data();
       const pool = allResumes(resume, resumes);
+      let job = msg.job;
       // Never score the user's own resume, portfolio or profile pages as a job.
-      const own = isOwnContent(msg.job, (resume || pool[0])?.text, profile);
+      const own = isOwnContent(job, (resume || pool[0])?.text, profile);
       if (own) { if (tabId != null) await setBadge(tabId, null); return reply({ state: 'not-job', reason: own }); }
+
+      // Optional AI Extraction Normalizer: when a custom/unknown career page has messy HTML (missing company or noisy title),
+      // let Chrome Nano / active text AI clean { title, company, location } with a 4s cap and per-URL cache.
+      if (settings?.useAI !== false && needsExtractionClean(job)) {
+        const cacheKey = job.url || job.title;
+        let cleaned = aiMetaCache.get(cacheKey);
+        if (cleaned === undefined) {
+          try {
+            if ((await aiAvailability()) === 'available') {
+              const ac = new AbortController();
+              const tmr = setTimeout(() => ac.abort(), 4000);
+              try { cleaned = await aiNormalizeJobMeta(job, { signal: ac.signal }); }
+              finally { clearTimeout(tmr); }
+            }
+          } catch { cleaned = null; }
+          if (aiMetaCache.size > 40) aiMetaCache.clear();
+          aiMetaCache.set(cacheKey, cleaned || null);
+        }
+        if (cleaned) {
+          job = {
+            ...job,
+            title: cleaned.title || job.title,
+            company: cleaned.company || job.company,
+            location: cleaned.location || job.location,
+          };
+        }
+      }
+
       // Let an open side panel pick up the job instantly (SPA navigations like LinkedIn).
-      chrome.runtime.sendMessage({ type: 'job-detected', tabId, job: msg.job }).catch(() => {});
+      chrome.runtime.sendMessage({ type: 'job-detected', tabId, job }).catch(() => {});
       if (!pool.length) {
         await setBadge(tabId, null);
-        if (sender.frameId && tabId != null) chrome.tabs.sendMessage(tabId, { type: 'render', result: { state: 'noresume' }, job: msg.job }, { frameId: 0 }).catch(() => {});
+        if (sender.frameId && tabId != null) chrome.tabs.sendMessage(tabId, { type: 'render', result: { state: 'noresume' }, job }, { frameId: 0 }).catch(() => {});
         return reply({ state: 'noresume' });
       }
-      const savedTailored = msg.job?.url ? tailored[msg.job.url] : null;
+      const savedTailored = job?.url ? tailored[job.url] : null;
       let m, bestLabel = '';
       if (savedTailored) {
         const resumeDoc = { text: modelToText(savedTailored), sections: modelSections(savedTailored), profile: effectiveProfile(resume || pool[0], profile, profileData) };
-        m = matchJob(analyzeJob(msg.job), resumeDoc);
+        m = matchJob(analyzeJob(job), resumeDoc);
       } else {
-        const picked = pickBestResume(msg.job, resume, resumes, profile, profileData, false);
+        const picked = pickBestResume(job, resume, resumes, profile, profileData, false);
         m = picked.result;
         if (pool.length > 1) bestLabel = picked.best.label;
       }
       if (tabId != null) await setBadge(tabId, m.score);
-      const sum = summarize(msg.job, m);
+      const sum = summarize(job, m);
       if (bestLabel) sum.bestResume = bestLabel;
       // Job found inside an iframe (e.g. an embedded Greenhouse board): show the card in the top frame.
-      if (sender.frameId && tabId != null) chrome.tabs.sendMessage(tabId, { type: 'render', result: sum, job: msg.job }, { frameId: 0 }).catch(() => {});
-      await rememberTabJob(tabId, msg.job);
-      const app = (await getApps())[appKey(msg.job.url)];
+      if (sender.frameId && tabId != null) chrome.tabs.sendMessage(tabId, { type: 'render', result: sum, job }, { frameId: 0 }).catch(() => {});
+      await rememberTabJob(tabId, job);
+      const app = (await getApps())[appKey(job.url)];
       if (app) sum.app = { status: app.status, appliedAt: app.appliedAt };
       reply(sum);
     })().catch(e => reply({ state: 'error', error: String(e) }));
     return true;
   }
 });
+
+const aiMetaCache = new Map();

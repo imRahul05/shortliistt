@@ -6,7 +6,7 @@ import { cleanResumeText, stripIconGlyphs } from '../lib/resume-parser.js';
 import { sanitizeCompany, fillValues } from '../lib/ai-guide.js';
 import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from '../lib/screening.js';
 import { normQueueUrl, enqueueJobs, updateQueueItem, removeQueueItem, nextQueuedItem, queueStats, isScheduleDue, formatScheduleLabel, localDayKey } from '../lib/queue.js';
-import { shortModelName, DEFAULT_LOCAL_URLS, isComputerUseModel, parseVisualAction } from '../lib/ai.js';
+import { shortModelName, DEFAULT_LOCAL_URLS, isComputerUseModel, parseVisualAction, needsExtractionClean } from '../lib/ai.js';
 import { md } from '../lib/ui.js';
 const text = cleanResumeText(RESUME);
 const model = parseResumeModel(text);
@@ -246,5 +246,13 @@ const faraScrollDown = parseVisualAction('<tool_call>{"name":"computer_use","arg
 assert.equal(faraScrollDown.action, 'scroll');
 assert.equal(faraScrollDown.direction, 'down');
 assert.equal(faraScrollDown.amount, 400);
+
+// AI Extraction Normalizer gating assertions
+const longJd = 'We are hiring a Senior Backend Engineer to design scalable Java microservices, Kubernetes clusters, and cloud APIs for our global payments platform.';
+assert.equal(needsExtractionClean({ source: 'LinkedIn', title: 'Senior Engineer', company: 'Acme', location: 'Remote', description: longJd }), false);
+assert.equal(needsExtractionClean({ source: 'Indeed', title: 'Senior Engineer', company: 'Acme', location: 'Bengaluru', description: longJd }), false);
+assert.equal(needsExtractionClean({ source: 'structured data', title: 'Senior Engineer', company: 'Acme', location: 'Remote', description: longJd }), false);
+assert.equal(needsExtractionClean({ source: 'job description block', title: 'Senior Engineer | Careers at Acme', company: '', location: '', description: longJd }), true);
+assert.equal(needsExtractionClean({ source: 'page', title: 'Backend Engineer', company: 'Acme', location: 'Bengaluru', description: longJd }), false);
 
 console.log('ALL ASSERTIONS PASSED');
