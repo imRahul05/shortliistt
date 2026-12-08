@@ -27,10 +27,10 @@
     {
       name: 'indeed',
       host: /(^|\.)indeed\.[a-z.]+$/i,
-      card: '.job_seen_beacon, td.resultContent, .resultContent',
-      title: 'h2.jobTitle a, a.jcs-JobTitle, h2.jobTitle',
+      card: '.job_seen_beacon, div.cardOutline, td.resultContent, .resultContent',
+      title: 'h2.jobTitle a, a.jcs-JobTitle, a[data-jk], h2.jobTitle',
       company: '[data-testid="company-name"], .companyName',
-      snippet: '.job-snippet, [data-testid="jobsnippet_footer"], .underShelfFooter',
+      snippet: '.job-snippet, [data-testid="jobsnippet_footer"], .underShelfFooter, .jobMetaDataGroup',
     },
     {
       name: 'wellfound',
