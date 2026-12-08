@@ -213,4 +213,13 @@ const faraPy = parseVisualAction('visit_url("https://www.linkedin.com")');
 assert.equal(faraPy.action, 'visit_url');
 assert.equal(faraPy.url, 'https://www.linkedin.com');
 
+const faraProseJson = parseVisualAction('Update the LinkedIn Jobs search keywords to exactly \'Software Engineer\'. {"action":"type","coordinate":[320,75],"text":"Software Engineer","press_enter":true,}');
+assert.equal(faraProseJson.action, 'type');
+assert.equal(faraProseJson.text, 'Software Engineer');
+assert.ok(faraProseJson.thought.includes('Software Engineer'));
+
+const faraTrunc = parseVisualAction('Clicking search bar. {"action":"click","coordinate":[320,75]');
+assert.equal(faraTrunc.action, 'click');
+assert.deepEqual(faraTrunc.coordinate, [410, 60]);
+
 console.log('ALL ASSERTIONS PASSED');
