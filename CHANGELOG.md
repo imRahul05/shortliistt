@@ -6,7 +6,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
-_No unreleased changes yet._
+
+### Added
+- **Inline ATS match score badges on job search listing cards (Phase 1)** ([#23](https://github.com/imRahul05/shortliistt/pull/23)) — by @imRahul05 (`Extension`, `Extraction`, `Widget`, `Matcher`)
+  - Phase 1 of inline job-portal matching: automatically injects a compact ATS match percentage badge directly onto each job listing card across major job portals so users can spot high-match roles immediately without clicking into every posting.
 
 ---
 
