@@ -5,6 +5,8 @@ import { modelToDocx, letterToDocx } from './lib/docx.js';
 import { templateLetter, defaultLetterMeta, relevantEntries } from './lib/letter.js';
 import { aiAvailability, aiCoverLetter, aiShortAnswer, ask, downloadModel, getActiveAIEngine, probeLocalAI, clearLocalAICache, aiMapFormFields, askVisualStep, needsExtractionClean, aiNormalizeJobMeta } from './lib/ai.js';
 import { sanitizeCompany } from './lib/ai-guide.js';
+import { toPlainText } from './lib/text.js';
+import { recordCorrection, learnedForInjection } from './lib/field-memory.js';
 import { scanForm, autofillPage, clickAction, scrollToField, fillCoverLetter, generatePassword, executeVisualAction } from './lib/autofill.js';
 import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from './lib/screening.js';
 import { upsertApp, getApps, appKey, dueFollowUps, daysAgo } from './lib/tracker.js';
@@ -65,7 +67,7 @@ chrome.action.onClicked.addListener(tab => {
     }
     chrome.tabs.sendMessage(tabId, { type: 'toggle-panel-drawer' }, { frameId: 0 }).catch(async () => {
       try {
-        await chrome.scripting.executeScript({ target: { tabId }, files: ['content/extract.js', 'content/widget.js'] });
+        await chrome.scripting.executeScript({ target: { tabId }, files: ['content/job-meta.js', 'content/extract.js', 'content/widget.js'] });
         await chrome.tabs.sendMessage(tabId, { type: 'toggle-panel-drawer' }, { frameId: 0 });
       } catch {
         // Only if Chrome blocks scripting on this page (e.g. Chrome Web Store), fall back to native side panel — never a new tab.
@@ -362,6 +364,16 @@ async function quickTailorForTab(tabId) {
   const fileName = `${formatResumeFilename(model, targetJob, settings?.resumeNameFmt || 'name_role')}.docx`;
   return { ok: true, before, after, fileName, jobUrl: targetJob.url, title: targetJob.title || '' };
 }
+// Middle / preferred / other names, and fields the user cleared last time: never guessed by screening answers or AI.
+const NO_GUESS_KEYS = ['middle', 'preferred', 'otherName', 'skip'];
+
+/** The user's own corrections to earlier autofills (lib/field-memory.js), in the form the page scripts read. */
+async function learnedFields(settings) {
+  if (settings?.learnFromEdits === false) return {};
+  const { fieldMemory = {} } = await chrome.storage.local.get('fieldMemory');
+  return learnedForInjection(fieldMemory);
+}
+
 async function scanTab(tabId) {
   const { profile, baseProfile, profileData, resume, resumes, accounts, photo, tailored, currentJob, settings } = await mergedAutofillProfile();
   const resMeta = await resolveResumeForTab(tabId, resume, tailored, currentJob, settings, false, resumes, baseProfile, profileData);
@@ -372,6 +384,7 @@ async function scanTab(tabId) {
     hasPhoto: !!photo?.dataURL,
     photoName: photo?.name || '',
     hasPassword: true,
+    learned: await learnedFields(settings),
   };
   const res = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: scanForm, args: [profile, scanOpts] }).catch(() => []);
   const frames = res.filter(r => r.result).map(r => ({ ...r.result, frameId: r.frameId }));
@@ -386,7 +399,7 @@ async function scanTab(tabId) {
   const knowledge = resume?.text ? buildCandidateKnowledge({ resumeText: resume.text, tailoredText, job: targetJob, profile }) : null;
   let screeningHits = 0;
   const fields = rawFields.map(fld => {
-    if (knowledge && fld.status === 'missing' && fld.controlType !== 'file') {
+    if (knowledge && fld.status === 'missing' && fld.controlType !== 'file' && !NO_GUESS_KEYS.includes(fld.matchedKey)) {
       const ans = answerScreeningQuestion(fld.label, knowledge);
       if (ans) {
         screeningHits++;
@@ -424,6 +437,7 @@ async function coverLetterForTab(tabId, { userPrompt = '' } = {}) {
       const avail = await aiAvailability();
       if (avail === 'available') {
         body = (await aiCoverLetter({ jobA, resumeText: modelToText(model), profile: baseProfile, match: m, highlights, userPrompt })).trim();
+        body = toPlainText(body, { multiline: true });
         usedAI = !!body;
       }
     } catch { /* fall back to template below */ }
@@ -473,7 +487,7 @@ async function autofillTab(tabId, opts = {}) {
   }
   let aiMapped = 0;
   const unmatchedFields = (scan.fields || []).filter(f =>
-    f.status === 'missing' && f.id && !customAnswers[f.id] && (!selectedSet || selectedSet.has(f.id)) && f.controlType !== 'file'
+    f.status === 'missing' && f.id && !customAnswers[f.id] && (!selectedSet || selectedSet.has(f.id)) && f.controlType !== 'file' && !NO_GUESS_KEYS.includes(f.matchedKey)
   );
   if (opts.smartAI && unmatchedFields.length) {
     try {
@@ -529,8 +543,10 @@ async function autofillTab(tabId, opts = {}) {
     photo: photo?.dataURL ? photo : null,
     selectedIds: Array.isArray(opts.selectedIds) ? opts.selectedIds : null,
     overwrite: !!opts.overwrite,
-    agreeTerms: opts.agreeTerms !== false,
+    agreeTerms: opts.agreeTerms === true, // consent boxes are the user's to tick
     customAnswers,
+    learned: await learnedFields(settings),
+    learn: settings?.learnFromEdits !== false,
   };
   const res = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: autofillPage, args: [profile, file, fillOpts] }).catch(e => { throw new Error('Can’t access this page: ' + e.message); });
   const t = res.reduce((a, r) => ({
@@ -549,8 +565,10 @@ const SMART_NEXT_RE = /^(next|continue|save\s*(&|and)\s*continue|save\s*(&|and)\
 const SMART_SUBMIT_RE = /\b(submit|send\s+application|confirm\s+and\s+submit|apply\s+now|complete\s+application)\b/i;
 
 async function smartStepForTab(tabId) {
-  const fill = await autofillTab(tabId, { agreeTerms: true, smartAI: true });
+  const fill = await autofillTab(tabId, { smartAI: true });
   const actions = fill.actions || [];
+  // A terms / consent box is still open: stop here so the user ticks it, instead of pressing Next past it.
+  if (fill.terms > 0) return { ok: true, ...fill, advanced: false, readyToSubmit: false, waitingForConsent: true };
   const nextBtn = actions.find(a => {
     const lbl = String(a?.label || '').trim();
     return lbl && SMART_NEXT_RE.test(lbl) && !SMART_SUBMIT_RE.test(lbl);
@@ -667,6 +685,17 @@ async function visualStepForTab(tabId, { goal = '', history = [] } = {}) {
     args: [act],
   }))?.[0]?.result || {};
 
+  if (execRes.pausedForConsent) {
+    return {
+      ok: true,
+      action: 'pause_for_user',
+      pausedForSubmit: true,
+      target: execRes.label,
+      reason: `Paused at "${execRes.label}". Agreeing to terms or consent is your step: tick it yourself, then continue.`,
+      thought: act.thought || '',
+      model: cua.model,
+    };
+  }
   if (execRes.pausedForSubmit) {
     return {
       ok: true,
@@ -850,6 +879,13 @@ async function runVisualAgentLoop({ tabId, goal, maxSteps = 12, resumeState = nu
           args: [act],
         }).catch(e => [{ result: { ok: false, error: e?.message || String(e) } }]))?.[0]?.result || {};
 
+        if (execRes.pausedForConsent) {
+          state.steps.push({ step: state.step, action, target: execRes.label || 'Consent checkbox', thought, status: 'paused', at: Date.now() });
+          state.status = 'paused';
+          state.reason = `Paused at "${execRes.label}". Agreeing to terms or consent is your step: tick it yourself, then resume.`;
+          await saveAgentState(state);
+          break;
+        }
         if (execRes.pausedForSubmit) {
           state.steps.push({ step: state.step, action, target: execRes.label || 'Submit', thought, status: 'paused', at: Date.now() });
           state.status = 'paused';
@@ -940,7 +976,7 @@ async function inlineDraftAnswerForTab(tabId, { question = '', currentText = '',
         const tmr = setTimeout(() => ac.abort(), 10000);
         try {
           const ans = (await aiShortAnswer({ jobA, resumeText, question: adjustedQuestion, profile }, { signal: ac.signal })).trim();
-          if (ans) return { ok: true, answer: ans, source: 'ai' };
+          if (ans) return { ok: true, answer: toPlainText(ans, { multiline: true }), source: 'ai' };
         } finally {
           clearTimeout(tmr);
         }
@@ -1042,7 +1078,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     })().catch(() => reply({ saved: false }));
     return true;
   }
-  if (msg?.type === 'autofill' && formTab != null) { autofillTab(formTab, { selectedIds: msg.selectedIds, overwrite: msg.overwrite, agreeTerms: msg.agreeTerms, smartAI: !!msg.smartAI }).then(reply, e => reply({ error: e.message })); return true; }
+  if (msg?.type === 'autofill' && formTab != null) { autofillTab(formTab, { selectedIds: msg.selectedIds, overwrite: msg.overwrite, smartAI: !!msg.smartAI }).then(reply, e => reply({ error: e.message })); return true; }
   if (msg?.type === 'smart-step' && formTab != null) { smartStepForTab(formTab).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'visual-step' && formTab != null) { visualStepForTab(formTab, { goal: msg.goal || '', history: msg.history || [] }).then(reply, e => reply({ ok: false, error: e.message })); return true; }
   if (msg?.type === 'agent-start') {
@@ -1298,6 +1334,25 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     return true;
   }
 
+  if (msg?.type === 'field-correction' && sender?.tab) {
+    (async () => {
+      const { fieldMemory = {}, settings = {} } = await chrome.storage.local.get(['fieldMemory', 'settings']);
+      if (settings.learnFromEdits === false) return reply({ saved: false });
+      const next = recordCorrection(fieldMemory, msg);
+      if (next !== fieldMemory) await chrome.storage.local.set({ fieldMemory: next });
+      reply({ saved: next !== fieldMemory });
+    })().catch(() => reply({ saved: false }));
+    return true;
+  }
+
+  if (msg?.type === 'refine-job' && msg.job) {
+    (async () => {
+      const { settings = {} } = await chrome.storage.local.get('settings');
+      reply({ job: settings.useAI === false ? msg.job : await refineJob(msg.job) });
+    })().catch(() => reply({ job: msg.job }));
+    return true;
+  }
+
   if (msg?.type === 'score-cards' && Array.isArray(msg.cards)) {
     (async () => {
       const { resume, resumes = [], profile = {}, profileData = {}, history = [] } = await chrome.storage.local.get(['resume', 'resumes', 'profile', 'profileData', 'history']);
@@ -1341,32 +1396,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       const own = isOwnContent(job, (resume || pool[0])?.text, profile);
       if (own) { if (tabId != null) await setBadge(tabId, null); return reply({ state: 'not-job', reason: own }); }
 
-      // Optional AI Extraction Normalizer: when a custom/unknown career page has messy HTML (missing company or noisy title),
-      // let Chrome Nano / active text AI clean { title, company, location } with a 4s cap and per-URL cache.
-      if (settings?.useAI !== false && needsExtractionClean(job)) {
-        const cacheKey = job.url || job.title;
-        let cleaned = aiMetaCache.get(cacheKey);
-        if (cleaned === undefined) {
-          try {
-            if ((await aiAvailability()) === 'available') {
-              const ac = new AbortController();
-              const tmr = setTimeout(() => ac.abort(), 4000);
-              try { cleaned = await aiNormalizeJobMeta(job, { signal: ac.signal }); }
-              finally { clearTimeout(tmr); }
-            }
-          } catch { cleaned = null; }
-          if (aiMetaCache.size > 40) aiMetaCache.clear();
-          aiMetaCache.set(cacheKey, cleaned || null);
-        }
-        if (cleaned) {
-          job = {
-            ...job,
-            title: cleaned.title || job.title,
-            company: cleaned.company || job.company,
-            location: cleaned.location || job.location,
-          };
-        }
-      }
+      // Optional AI refinement of weak title / company / location (any site; grounded in the page text).
+      if (settings?.useAI !== false) job = await refineJob(job);
 
       // Let an open side panel pick up the job instantly (SPA navigations like LinkedIn).
       chrome.runtime.sendMessage({ type: 'job-detected', tabId, job }).catch(() => {});
@@ -1400,3 +1431,35 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 });
 
 const aiMetaCache = new Map();
+
+/**
+ * Let the active text AI (Chrome Gemini Nano or a local model) fix the job's weak fields.
+ * Runs only when the extractor marked a field weak, caps at 4s, caches per URL, and keeps only
+ * values whose words appear on the page (see groundJobMeta). Without AI the job comes back unchanged.
+ */
+async function refineJob(job) {
+  if (!needsExtractionClean(job)) return job;
+  const cacheKey = job.url || job.title;
+  let cleaned = aiMetaCache.get(cacheKey);
+  if (cleaned === undefined) {
+    try {
+      if ((await aiAvailability()) === 'available') {
+        const ac = new AbortController();
+        const tmr = setTimeout(() => ac.abort(), 4000);
+        try { cleaned = await aiNormalizeJobMeta(job, { signal: ac.signal }); }
+        finally { clearTimeout(tmr); }
+      }
+    } catch { cleaned = null; }
+    if (aiMetaCache.size > 40) aiMetaCache.clear();
+    aiMetaCache.set(cacheKey, cleaned || null);
+  }
+  if (!cleaned || !(cleaned.title || cleaned.company || cleaned.location)) return job;
+  const refined = Object.keys(cleaned).filter(k => cleaned[k] && cleaned[k] !== job[k]);
+  return {
+    ...job,
+    title: cleaned.title || job.title,
+    company: cleaned.company || job.company,
+    location: cleaned.location || job.location,
+    meta: { ...(job.meta || {}), refinedByAI: refined },
+  };
+}

@@ -455,3 +455,10 @@ details textarea{margin-top:8px}
 
 
 
+
+/* Learned from your edits */
+.lrn-rows{display:flex;flex-direction:column;margin-top:8px}
+.lrn-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--line);font-size:12.5px}
+.lrn-row:first-child{border-top:0}
+.lrn-row .lrn-what{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lrn-preview{white-space:pre-wrap;font:12px/1.45 "Geist Mono",ui-monospace,monospace;background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:8px;max-height:220px;overflow:auto;margin:8px 0}

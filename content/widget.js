@@ -669,7 +669,7 @@
   }
   async function runAutofill(prefixHtml = '', overwrite = false) {
     if (!prefixHtml) { formNote = '<span class="spin"></span>Filling…'; renderForm(); }
-    const r = await send({ type: 'autofill', agreeTerms: true, overwrite });
+    const r = await send({ type: 'autofill', overwrite });
     if (!r || r.error) { formNote = prefixHtml + esc(r?.error || 'Couldn’t fill this page.'); return renderForm(); }
     formFilledFields = r.fields || [];
     const bits = [];

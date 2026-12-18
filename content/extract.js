@@ -107,19 +107,19 @@ var __shortlistExtract = __shortlistExtract || (() => {
   const SITES = [
     { host: /linkedin\.com$/, name: 'LinkedIn',
       desc: ['#job-details', '.jobs-description__content', '.jobs-description-content__text', '.jobs-box__html-content', '.jobs-description', '.show-more-less-html__markup', '.description__text', '[data-testid="expandable-text-box"]'],
-      title: ['.job-details-jobs-unified-top-card__job-title h1', '.job-details-jobs-unified-top-card__job-title', '.jobs-unified-top-card__job-title', '.t-24.job-details-jobs-unified-top-card__job-title', '.top-card-layout__title', '.jobs-details-top-card__job-title', 'h1'],
+      title: ['.job-details-jobs-unified-top-card__job-title h1', '.job-details-jobs-unified-top-card__job-title a', '.job-details-jobs-unified-top-card__job-title', '.jobs-unified-top-card__job-title', '.t-24.job-details-jobs-unified-top-card__job-title', '.top-card-layout__title', '.jobs-details-top-card__job-title', 'h1'],
       company: ['.job-details-jobs-unified-top-card__company-name a', '.job-details-jobs-unified-top-card__company-name', '.jobs-unified-top-card__company-name', '.topcard__org-name-link', '.jobs-details-top-card__company-url'],
-      location: ['.job-details-jobs-unified-top-card__primary-description-container .tvm__text', '.job-details-jobs-unified-top-card__bullet', '.topcard__flavor--bullet'] },
+      location: ['.job-details-jobs-unified-top-card__tertiary-description-container .tvm__text', '.job-details-jobs-unified-top-card__primary-description-container .tvm__text', '.job-details-jobs-unified-top-card__bullet', '.jobs-unified-top-card__bullet', '.topcard__flavor--bullet'] },
     { host: /indeed\./, name: 'Indeed',
       desc: ['#jobDescriptionText', '.jobsearch-JobComponent-description', '[data-testid="jobsearch-JobComponent-description"]'],
       title: ['[data-testid="jobsearch-JobInfoHeader-title"] span:first-child', '[data-testid="jobsearch-JobInfoHeader-title"]', 'h2.jobsearch-JobInfoHeader-title', 'h1.jobsearch-JobInfoHeader-title', '.jobsearch-JobInfoHeader-title-container h2', '.jobsearch-JobInfoHeader-title-container h1', '[data-testid="simpler-simplified-header"] h2', '#viewJobSSRRoot h1', '#viewJobSSRRoot h2'],
       company: ['[data-testid="inlineHeader-companyName"] a', '[data-testid="inlineHeader-companyName"]', '[data-company-name]', '.jobsearch-InlineCompanyRating-companyHeader a'],
-      location: ['[data-testid="inlineHeader-companyLocation"]', '[data-testid="job-location"]', '[data-testid="jobsearch-JobInfoHeader-companyLocation"]'] },
-    { host: /greenhouse\.io/, name: 'Greenhouse', desc: ['.job__description', '#content', '#app_body .content', '.job-post'], title: ['.job__title h1', '.app-title', 'h1'], company: ['.company-name', '.job__header .company'] },
-    { host: /lever\.co/, name: 'Lever', desc: ['.posting-page [data-qa="job-description"]', '.posting-page .content', '.section-wrapper.page-full-width'], title: ['.posting-headline h2', 'h2'], company: [] },
-    { host: /myworkdayjobs|workday/, name: 'Workday', desc: ['[data-automation-id="jobPostingDescription"]'], title: ['[data-automation-id="jobPostingHeader"]', 'h2', 'h1'], company: [] },
-    { host: /naukri\.com/, name: 'Naukri', desc: ['[class*="JDC__dang-inner-html"]', '[class*="job-desc"]', '.dang-inner-html', 'section.job-desc'], title: ['[class*="jd-header-title"]', 'h1'], company: ['[class*="jd-header-comp-name"] a', '[class*="jd-header-comp-name"]'] },
-    { host: /glassdoor\./, name: 'Glassdoor', desc: ['[class*="JobDetails_jobDescription"]', '#JobDescriptionContainer', '.jobDescriptionContent'], title: ['[data-test="job-title"]', 'h1'], company: ['[data-test="employer-name"]', '[class*="EmployerProfile_employerName"]'] },
+      location: ['[data-testid="inlineHeader-companyLocation"] > div', '[data-testid="inlineHeader-companyLocation"]', '[data-testid="job-location"]', '[data-testid="jobsearch-JobInfoHeader-companyLocation"]', '#jobLocationText', '.jobsearch-JobInfoHeader-subtitle > div:last-child'] },
+    { host: /greenhouse\.io/, name: 'Greenhouse', desc: ['.job__description', '#content', '#app_body .content', '.job-post'], title: ['.job__title h1', '.app-title', 'h1'], company: ['.company-name', '.job__header .company'], location: ['.job__location', '.location'] },
+    { host: /lever\.co/, name: 'Lever', desc: ['.posting-page [data-qa="job-description"]', '.posting-page .content', '.section-wrapper.page-full-width'], title: ['.posting-headline h2', 'h2'], company: [], location: ['.posting-categories .location', '.posting-category.location'] },
+    { host: /myworkdayjobs|workday/, name: 'Workday', desc: ['[data-automation-id="jobPostingDescription"]'], title: ['[data-automation-id="jobPostingHeader"]', 'h2', 'h1'], company: [], location: ['[data-automation-id="locations"] dd', '[data-automation-id="locations"]'] },
+    { host: /naukri\.com/, name: 'Naukri', desc: ['[class*="JDC__dang-inner-html"]', '[class*="job-desc"]', '.dang-inner-html', 'section.job-desc'], title: ['[class*="jd-header-title"]', 'h1'], company: ['[class*="jd-header-comp-name"] a', '[class*="jd-header-comp-name"]'], location: ['[class*="jhc__location"] a', '[class*="jhc__location"]', '[class*="location"] a'] },
+    { host: /glassdoor\./, name: 'Glassdoor', desc: ['[class*="JobDetails_jobDescription"]', '#JobDescriptionContainer', '.jobDescriptionContent'], title: ['[data-test="job-title"]', 'h1'], company: ['[data-test="employer-name"]', '[class*="EmployerProfile_employerName"]'], location: ['[data-test="location"]', '[class*="JobDetails_location"]'] },
     { host: /ashbyhq\.com/, name: 'Ashby', desc: ['[class*="_descriptionText"]', '.ashby-job-posting-right-pane'], title: ['h1'], company: [] },
     { host: /smartrecruiters\.com/, name: 'SmartRecruiters', desc: ['.job-sections', '[itemprop="description"]'], title: ['h1.job-title', 'h1'], company: [] },
     { host: /wellfound\.com|angel\.co/, name: 'Wellfound', desc: ['[data-test="JobDescription"]', '[class*="description"]'], title: ['h1'], company: ['a[href^="/company/"] h2', '[data-test="StartupResult"] a[href*="/company/"]', 'header a[href^="/company/"]', '[class*="companyName"]', 'a[href^="/company/"]'] },
@@ -310,6 +310,64 @@ var __shortlistExtract = __shortlistExtract || (() => {
     return '';
   }
 
+  // Pick title / company / location from every source we have, best first, validating each candidate.
+  // Uses content/job-meta.js when loaded (always, via the manifest and chrome.scripting `files`).
+  function resolveMeta(job) {
+    const M = typeof __shortlistJobMeta !== 'undefined' ? __shortlistJobMeta : null;
+    const host = location.hostname;
+    const ogTitle = document.querySelector('meta[property="og:title"], meta[name="twitter:title"]')?.content || '';
+    const ogSite = document.querySelector('meta[property="og:site_name"]')?.content || '';
+    const h1s = [...document.querySelectorAll('h1')].map(h => clean(h.textContent)).filter(t => t && t.length < 140).slice(0, 4);
+    const hints = { pageTitle: clean(document.title).slice(0, 200), ogTitle: clean(ogTitle).slice(0, 200), h1: h1s, host };
+    if (!M) {
+      // Fallback without job-meta.js (old behaviour).
+      if (/(^|\.)linkedin\.com$/.test(host)) {
+        const parts = document.title.replace(/^\(\d+\)\s*/, '').split(' | ');
+        if (parts.length >= 3 && parts[parts.length - 1] === 'LinkedIn') {
+          if (!job.title || /^(about the job|linkedin)$/i.test(job.title)) job.title = parts[0];
+          job.company ||= parts[1];
+        }
+      }
+      const company = validCompany(job.company) || companyFromTitle() || companyFromUrl() || companyFromDescription(job.description) || validCompany(ogSite) || '';
+      return { title: clean(job.title || document.title), company: clean(company), location: clean(job.location), titleFrom: job.source, companyFrom: '', locationFrom: '', weak: [], hints };
+    }
+    const doc = M.splitDocTitle(document.title, host);
+    const structured = job.source === 'structured data';
+    const onPlatform = !!PLATFORMS.find(([h]) => h.test(host));
+    const company = M.pick([
+      [job.company, structured ? 'structured data' : job.source],
+      [doc.company, 'page title'],
+      [companyFromTitle(), 'page title'],
+      [companyFromUrl(), 'url'],
+      [companyFromDescription(job.description), 'description'],
+      [onPlatform ? '' : ogSite, 'site name'],
+    ], v => M.validCompany(v));
+    const titleOpts = { company: company.value };
+    const title = M.pick([
+      [job.title, structured ? 'structured data' : job.source],
+      [doc.title, 'page title'],
+      [ogTitle, 'og:title'],
+      ...h1s.map(h => [h, 'heading']),
+      [document.title.split(/\s*[-–—|]\s*/)[0], 'page title'],
+    ], v => M.cleanTitle(v, titleOpts));
+    const loc = M.pick([
+      [job.location, structured ? 'structured data' : job.source],
+      [doc.location, 'page title'],
+      [txt(['[itemprop="jobLocation"] [itemprop="addressLocality"]', '[itemprop="jobLocation"]', '[data-testid*="location" i]', '[class*="job-location" i]', '[class*="jobLocation"]']), 'page'],
+      [M.locationFromDescription(job.description), 'description'],
+    ], v => M.cleanLocation(v));
+    // A field is weak when it came from a guess (heading / page title on an unknown site) or is missing.
+    const strongSrc = new Set(['structured data', ...SITES.map(x => x.name)]);
+    const weak = [];
+    if (!title.value || (!strongSrc.has(title.from) && title.from !== 'page title')) weak.push('title');
+    if (!company.value || ['description', 'site name', 'url'].includes(company.from)) weak.push('company');
+    if (!loc.value) weak.push('location');
+    return {
+      title: title.value || clean(job.title || document.title), company: company.value, location: loc.value,
+      titleFrom: title.from, companyFrom: company.from, locationFrom: loc.from, weak, hints,
+    };
+  }
+
   // opts.auto = called by the on-page card (automatic): ignore text selections, which only count on Re-scan.
   return function extract(opts = {}) {
     if (!document.body) return { ok: false };
@@ -332,22 +390,17 @@ var __shortlistExtract = __shortlistExtract || (() => {
       job = fromGeneric() || fromAnchor() || fromHeuristic();
     }
     if (!job || job.description.length < 150) return { ok: false, url: location.href, pageTitle: document.title };
-    if (/(^|\.)linkedin\.com$/.test(location.hostname)) {
-      const parts = document.title.replace(/^\(\d+\)\s*/, '').split(' | ');
-      if (parts.length >= 3 && parts[parts.length - 1] === 'LinkedIn') {
-        if (!job.title || /^(about the job|linkedin)$/i.test(job.title)) job.title = parts[0];
-        job.company ||= parts[1];
-      }
-    }
-    const ogSite = validCompany(document.querySelector('meta[property="og:site_name"]')?.content || '');
-    const company = validCompany(job.company) || companyFromTitle() || companyFromUrl() || companyFromDescription(job.description) || ogSite || '';
+    const meta = resolveMeta(job);
     return {
       ok: true, url: location.href, pageTitle: document.title,
-      title: clean(job.title || document.title).slice(0, 160),
-      company: clean(company).slice(0, 100),
-      location: clean(job.location).slice(0, 120),
+      title: meta.title.slice(0, 160),
+      company: meta.company.slice(0, 100),
+      location: meta.location.slice(0, 120),
       description: job.description.slice(0, 30000),
       source: job.source,
+      // Where each field came from, which ones are weak (AI may refine those) and raw hints for that refinement.
+      meta: { titleFrom: meta.titleFrom, companyFrom: meta.companyFrom, locationFrom: meta.locationFrom, weak: meta.weak },
+      hints: meta.hints,
       // In embedded frames only trust structured data or known job platforms (e.g. an embedded Greenhouse board).
       confident: !job.weak && (STRONG.has(job.source) || SITES.some(x => x.name === job.source) || (window.top === window && jobContext())),
     };

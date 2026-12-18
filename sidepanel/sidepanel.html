@@ -488,6 +488,19 @@
         <div class="st-model"><div><b>Chrome’s AI model</b><div class="muted small">Gemini Nano is stored and managed by Chrome, not Shortlist (a few GB, shared by every site and extension that uses it).</div></div><button class="btn small ghost" id="stModel">Details</button></div>
       </div>
 
+      <div class="card" id="learnCard">
+        <h3>Learned from your edits <span class="count" id="lrnCount"></span></h3>
+        <p class="muted small lead">When you change or clear a field Shortlist filled, or type into one it skipped, it remembers your answer for that field next time, with or without AI. Kept only in this browser. Passwords, ID and card numbers are never kept.</p>
+        <label class="row small" style="gap:8px"><input type="checkbox" id="setLearn"> Learn from my edits</label>
+        <div id="lrnRows" class="lrn-rows"></div>
+        <div class="row" style="margin-top:8px"><button type="button" id="lrnShare" class="btn small ghost">Share mistakes with the developer</button></div>
+        <div id="lrnShareBox" hidden>
+          <p class="muted small">This is exactly what would go into a public GitHub issue that you review and post yourself. It has field labels and job-board domains only, never your answers, name, contacts or resume.</p>
+          <pre id="lrnPreview" class="lrn-preview"></pre>
+          <div class="row"><button type="button" id="lrnOpenIssue" class="btn small">Open GitHub issue</button><button type="button" id="lrnShareCancel" class="btn small ghost">Cancel</button></div>
+        </div>
+      </div>
+
       <div class="card">
         <h3>Backup &amp; Privacy</h3>
         <p class="muted small lead">No accounts, keys or servers. Everything stays in this browser only.</p>

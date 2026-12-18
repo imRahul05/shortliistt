@@ -6,7 +6,12 @@ import { cleanResumeText, stripIconGlyphs } from '../lib/resume-parser.js';
 import { sanitizeCompany, fillValues } from '../lib/ai-guide.js';
 import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from '../lib/screening.js';
 import { normQueueUrl, enqueueJobs, updateQueueItem, removeQueueItem, nextQueuedItem, queueStats, isScheduleDue, formatScheduleLabel, localDayKey } from '../lib/queue.js';
-import { shortModelName, DEFAULT_LOCAL_URLS, isComputerUseModel, parseVisualAction, needsExtractionClean } from '../lib/ai.js';
+import { shortModelName, DEFAULT_LOCAL_URLS, isComputerUseModel, parseVisualAction, needsExtractionClean, isGrounded, groundJobMeta } from '../lib/ai.js';
+import { toPlainText } from '../lib/text.js';
+import { scrubCliches, findCliches, bulletIsGrounded, WRITING_GUIDE, RESUME_RULES } from '../lib/ai-guide.js';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { recordCorrection, learnedForInjection, lookupLearned, forgetEntry, buildFieldReport, reportHost, normFieldLabel, SENSITIVE_FIELD_RE } from '../lib/field-memory.js';
 import { md } from '../lib/ui.js';
 import { shouldShowFeedbackPrompt, buildGitHubFeedbackUrl, SNOOZE_MS } from '../lib/feedback.js';
 const text = cleanResumeText(RESUME);
@@ -276,5 +281,153 @@ assert.equal(fbUrl.searchParams.get('labels'), 'bug');
 assert.equal(fbUrl.searchParams.get('title'), 'Indeed card issue');
 assert.ok(fbUrl.searchParams.get('body').includes('Salary missing'));
 assert.ok(fbUrl.searchParams.get('body').includes('v1.0.16'));
+
+// ---------- Job reading: content/job-meta.js (classic script, loaded through vm) ----------
+const jmCtx = {}; vm.createContext(jmCtx);
+vm.runInContext(readFileSync(new URL('../content/job-meta.js', import.meta.url), 'utf8') + '\n;globalThis.JM = __shortlistJobMeta;', jmCtx);
+const JM = jmCtx.JM;
+const dt = (t, h) => ({ ...JM.splitDocTitle(t, h) });
+assert.deepEqual(dt('(3) Senior Backend Engineer | Acme Payments | LinkedIn', 'www.linkedin.com'), { title: 'Senior Backend Engineer', company: 'Acme Payments', location: '' });
+assert.deepEqual(dt('Acme hiring Data Engineer in Pune, Maharashtra, India | LinkedIn', 'in.linkedin.com'), { title: 'Data Engineer', company: 'Acme', location: 'Pune, Maharashtra, India' });
+assert.deepEqual(dt('Software Engineer II - Acme Corp - Bengaluru, Karnataka | Indeed.com', 'in.indeed.com'), { title: 'Software Engineer II', company: 'Acme Corp', location: 'Bengaluru, Karnataka' });
+assert.deepEqual(dt('Frontend Developer - Remote - Indeed.com', 'www.indeed.com'), { title: 'Frontend Developer', company: '', location: 'Remote' });
+assert.deepEqual(dt('Job Application for Staff Engineer at Stripe', 'job-boards.greenhouse.io'), { title: 'Staff Engineer', company: 'Stripe', location: '' });
+assert.deepEqual(dt('Netflix - Senior Software Engineer, Platform', 'jobs.lever.co'), { title: 'Senior Software Engineer, Platform', company: 'Netflix', location: '' });
+assert.deepEqual(dt('Product Designer at Linear | Wellfound', 'wellfound.com'), { title: 'Product Designer', company: 'Linear', location: '' });
+assert.equal(dt('Backend Engineer | Zeta Careers', 'careers.zeta.tech').company, 'Zeta');
+assert.equal(JM.cleanTitle('Senior Engineer - job post'), 'Senior Engineer');
+assert.equal(JM.cleanTitle('Software Engineer (m/w/d)'), 'Software Engineer');
+assert.equal(JM.cleanTitle('Data Scientist at Acme', { company: 'Acme' }), 'Data Scientist');
+assert.equal(JM.cleanTitle('Add this job to view your Match Score'), '');
+assert.equal(JM.cleanTitle('About the job'), '');
+assert.equal(JM.cleanTitle('1,234 Software Engineer jobs in India'), '');
+assert.equal(JM.cleanTitle('Indeed'), '');
+assert.equal(JM.validCompany('Indeed'), '');
+assert.equal(JM.validCompany('Naukri.com'), '');
+assert.equal(JM.validCompany('at Acme'), 'Acme');
+assert.equal(JM.validCompany('Remote'), '');
+assert.equal(JM.cleanLocation('Bengaluru, Karnataka, India · 2 weeks ago · Over 100 applicants'), 'Bengaluru, Karnataka, India');
+assert.equal(JM.cleanLocation('Hybrid work in Pune, Maharashtra'), 'Pune, Maharashtra (Hybrid)');
+assert.equal(JM.cleanLocation('Location: Remote'), 'Remote');
+assert.equal(JM.cleanLocation('Berlin - Remote'), 'Berlin (Remote)');
+assert.equal(JM.locationFromDescription('About us\nLocation: Hyderabad, India\nWe build things'), 'Hyderabad, India');
+assert.equal(JM.locationFromDescription('We build things in many cities.'), '');
+assert.deepEqual({ ...JM.pick([['', 'a'], ['About the job', 'b'], ['Platform Engineer', 'c']], v => JM.cleanTitle(v)) }, { value: 'Platform Engineer', from: 'c' });
+
+// ---------- AI refinement of job fields: only weak fields, only values found on the page ----------
+assert.equal(needsExtractionClean({ source: 'LinkedIn', title: '', company: 'Acme', description: longJdForMeta(), meta: { weak: ['title'] } }), true);
+assert.equal(needsExtractionClean({ source: 'LinkedIn', title: 'Engineer', company: 'Acme', description: longJdForMeta(), meta: { weak: ['location'] } }), false);
+assert.equal(needsExtractionClean({ source: 'page heuristic', title: 'Engineer', company: 'Acme', description: longJdForMeta(), meta: { weak: ['location'] } }), true);
+assert.equal(needsExtractionClean({ source: 'Indeed', title: 'Engineer', company: 'Acme', location: 'Pune', description: longJdForMeta(), meta: { weak: [] } }), false);
+assert.equal(isGrounded('Senior Backend Engineer', 'Apply now: senior backend engineer (Java)'), true);
+assert.equal(isGrounded('Staff Engineer', 'senior backend engineer'), false);
+const pageJob = { url: 'https://careers.zeta.tech/jobs/backend-engineer', title: 'Join our team', company: '', location: '', description: 'Backend Engineer\nLocation: Bengaluru\nAbout Zeta: we build banking software.', hints: { pageTitle: 'Backend Engineer | Zeta Careers', h1: ['Join our team', 'Backend Engineer'] }, meta: { weak: ['title', 'company', 'location'] } };
+assert.deepEqual(groundJobMeta({ title: 'Backend Engineer', company: 'Zeta', location: 'Bengaluru' }, pageJob), { title: 'Backend Engineer', company: 'Zeta', location: 'Bengaluru' });
+assert.deepEqual(groundJobMeta({ title: 'Principal Architect', company: 'Google', location: 'Mountain View' }, pageJob), { title: '', company: '', location: '' });
+assert.equal(groundJobMeta({ title: 'Backend Engineer', company: 'LinkedIn', location: '' }, pageJob).company, '');
+assert.equal(groundJobMeta({ title: 'Backend Engineer' }, { ...pageJob, title: 'Backend Dev', meta: { weak: ['company'] } }).title, '', 'AI must not override a strong title');
+
+// ---------- Form values: Markdown from AI becomes plain text that fits the field ----------
+const mdAns = '**Why I fit:** I built *payment* services in `Java`.\n\n- Led migration to **Kafka**\n- Cut latency 40%\n\nSee [my GitHub](https://github.com/x).';
+assert.equal(toPlainText(mdAns), 'Why I fit: I built payment services in Java.\n\n• Led migration to Kafka\n• Cut latency 40%\n\nSee my GitHub (https://github.com/x).');
+assert.equal(toPlainText(mdAns, { multiline: false }), 'Why I fit: I built payment services in Java. Led migration to Kafka; Cut latency 40%; See my GitHub (https://github.com/x).');
+assert.equal(toPlainText(mdAns, { multiline: false, maxLength: 60 }), 'Why I fit: I built payment services in Java.');
+assert.equal(toPlainText('React, Node.js, snake_case_name and 5*3'), 'React, Node.js, snake_case_name and 5*3');
+assert.equal(toPlainText('## Answer\nYes'), 'Answer\nYes');
+const autofillSrc = readFileSync(new URL('../lib/autofill.js', import.meta.url), 'utf8');
+assert.ok(autofillSrc.includes("opts.agreeTerms === true"), 'consent boxes are ticked only on an explicit request');
+assert.ok(!/agreeTerms:\s*true/.test(readFileSync(new URL('../background.js', import.meta.url), 'utf8') + readFileSync(new URL('../sidepanel/sidepanel.js', import.meta.url), 'utf8') + readFileSync(new URL('../content/widget.js', import.meta.url), 'utf8')), 'no caller ticks consent boxes');
+
+// ---------- Resume writing rules ----------
+assert.ok(WRITING_GUIDE.includes('"known for"') && RESUME_RULES.includes('Responsible for'));
+assert.equal(scrubCliches('Backend engineer with 5+ years building payment systems in Java. Known for teamwork and communication. Leveraged AWS to cut costs 30%. Passionate about clean code.'), 'Backend engineer with 5+ years building payment systems in Java. Used AWS to cut costs 30%.');
+assert.equal(scrubCliches('Results-driven engineer with a proven track record of shipping APIs.'), 'Engineer shipping APIs.');
+assert.equal(scrubCliches('Built dynamic programming solvers.'), 'Built dynamic programming solvers.');
+assert.deepEqual(findCliches('Known for teamwork, results-driven and detail-oriented.'), ['known for', 'results-driven', 'detail-oriented']);
+assert.equal(bulletIsGrounded('Built REST APIs in Java serving 2M users', 'Designed Java REST APIs serving 2M users'), true);
+assert.equal(bulletIsGrounded('Built REST APIs in Java serving 2M users', 'Built Java REST APIs serving 2M users with Kafka'), false, 'no new technology');
+assert.equal(bulletIsGrounded('Built REST APIs in Java serving 2M users', 'Built Java REST APIs serving 2M users, cutting latency 30%'), false, 'no new number');
+assert.equal(bulletIsGrounded('Built REST APIs in Java serving 2M users', 'Built Java REST APIs on Kafka serving 2M users', { allowed: ['Kafka'] }), true);
+assert.equal(bulletIsGrounded('Cut p99 latency by 40% for 3 services', 'Cut p99 latency for services', { requireAllNumbers: true }), false);
+const tplSum = templateSummary({ profile: {}, match: finalMatch, jobA, model: m90, keywords: finalMatch.keywords.filter(k => !k.found) });
+assert.ok(!/known for|excited to|passionate/i.test(tplSum), `Template summary has filler: ${tplSum}`);
+assert.ok(findCliches(tplSum).length === 0, `Template summary has clichés: ${tplSum}`);
+
+// ---------- Autofill: name fields. Preferred / middle / other names never get the first or full name ----------
+{
+  const rulesSrc = autofillSrc.slice(autofillSrc.indexOf('const RULES = ['), autofillSrc.indexOf('];', autofillSrc.indexOf('const RULES = [')) + 2);
+  const RULES = vm.runInNewContext(rulesSrc.replace('const RULES =', '(').replace(/;$/, '') + ')');
+  const keyFor = label => { for (const [k, re] of RULES) if (re.test(label.toLowerCase())) return k; return null; };
+  assert.equal(keyFor('First name'), 'first');
+  assert.equal(keyFor('Last name'), 'last');
+  assert.equal(keyFor('Full name'), 'full');
+  assert.equal(keyFor('Preferred first name'), 'preferred');
+  assert.equal(keyFor('preferredname--firstname First Name'), 'preferred', 'Workday preferred-name section');
+  assert.equal(keyFor('Preferred Name'), 'preferred');
+  assert.equal(keyFor('Middle name'), 'middle');
+  assert.equal(keyFor('legalnamesection_middlename Middle Name'), 'middle');
+  assert.equal(keyFor('Middle initial'), 'middle');
+  assert.equal(keyFor('Nickname'), 'preferred');
+  assert.equal(keyFor('Maiden name'), 'otherName');
+  assert.equal(keyFor('Preferred work location'), 'location');
+  assert.equal((autofillSrc.match(/middle: p\.middleName \|\| '', preferred: p\.preferredName \|\| '', otherName: ''/g) || []).length, 2, 'both injected scripts fill these only from the profile');
+  assert.ok(/OWN_NAME_KEYS\.includes\(key\)/.test(autofillSrc), 'screening / AI answers never fill own-name fields');
+  assert.ok(/NO_GUESS_KEYS = \['middle', 'preferred', 'otherName', 'skip'\]/.test(readFileSync(new URL('../background.js', import.meta.url), 'utf8')));
+}
+
+// ---------- Learning from the user's edits (local only) ----------
+{
+  // The injected copies must match lib/field-memory.js exactly, or learned fields would never be found again.
+  const copies = autofillSrc.match(/const normFieldLabel = l => (.+);\n/g) || [];
+  assert.equal(copies.length, 2);
+  const injectedNorm = vm.runInNewContext(copies[0].replace('const normFieldLabel = ', '(').replace(/;\n$/, ')'));
+  for (const l of ['Preferred First Name *', 'Notice period (in days)', 'Ihr Vorname', 'Q3: Why us?', '']) assert.equal(injectedNorm(l), normFieldLabel(l));
+  assert.equal((autofillSrc.match(/const SENSITIVE_FIELD_RE = (\/.+\/i);/g) || []).length, 2);
+  assert.ok(autofillSrc.includes(`const SENSITIVE_FIELD_RE = ${SENSITIVE_FIELD_RE.toString()};`), 'injected SENSITIVE_FIELD_RE matches the module');
+
+  const t0 = 1_000_000;
+  let mem = {};
+  mem = recordCorrection(mem, { host: 'acme.wd5.myworkdayjobs.com', label: 'Preferred First Name', key: 'first', from: 'Rahul', to: '', controlType: 'text' }, t0);
+  const e1 = mem['acme.wd5.myworkdayjobs.com|preferred first name'];
+  assert.equal(e1.skip, true); assert.equal(e1.kind, 'cleared');
+  assert.equal(mem['*|preferred first name'].skip, true, 'a cleared field is skipped on every site');
+  mem = recordCorrection(mem, { host: 'jobs.lever.co', label: 'Notice period (days)', key: 'notice', from: '30 days', to: '30', controlType: 'text' }, t0 + 1);
+  mem = recordCorrection(mem, { host: 'boards.greenhouse.io', label: 'How did you hear about us?', key: '', from: '', to: 'LinkedIn', controlType: 'select' }, t0 + 2);
+  mem = recordCorrection(mem, { host: 'boards.greenhouse.io', label: 'Why do you want to work at Acme?', key: '', from: '', to: 'Because I build payment systems.\nAnd I like Acme.', controlType: 'textarea' }, t0 + 3);
+  assert.equal(mem['*|why do you want to work at acme'], undefined, 'long answers stay on their own site');
+  assert.equal(recordCorrection(mem, { host: 'x.com', label: 'Password', from: '', to: 'hunter2' }), mem, 'passwords are never learned');
+  assert.equal(recordCorrection(mem, { host: 'x.com', label: 'PAN number', from: '', to: 'ABCDE1234F' }), mem, 'ID numbers are never learned');
+  assert.equal(recordCorrection(mem, { host: 'x.com', label: 'Date of birth', from: '', to: '01/01/1990' }), mem);
+  assert.equal(recordCorrection(mem, { host: 'x.com', label: 'City', from: 'Pune', to: 'Pune' }), mem, 'no change, nothing learned');
+
+  const inj = learnedForInjection(mem);
+  assert.deepEqual(lookupLearned(inj, 'acme.wd5.myworkdayjobs.com', 'Preferred First Name *'), { skip: true });
+  assert.deepEqual(lookupLearned(inj, 'careers.other.com', 'Preferred first name'), { skip: true });
+  assert.deepEqual(lookupLearned(inj, 'boards.greenhouse.io', 'Notice period (days)'), { v: '30' }, 'short answers carry to other sites');
+  assert.deepEqual(lookupLearned(inj, 'boards.greenhouse.io', 'Why do you want to work at Acme?'), { v: 'Because I build payment systems.\nAnd I like Acme.' });
+  assert.equal(lookupLearned(inj, 'jobs.lever.co', 'Why do you want to work at Acme?'), null);
+  assert.equal(lookupLearned(inj, 'jobs.lever.co', 'Portfolio URL'), null);
+
+  // Forget one field
+  const m2 = forgetEntry(mem, 'acme.wd5.myworkdayjobs.com|preferred first name');
+  assert.equal(m2['*|preferred first name'], undefined);
+  assert.ok(m2['jobs.lever.co|notice period days']);
+
+  // The report the user can choose to post: labels and job-board domains only, never values
+  assert.equal(reportHost('acme.wd5.myworkdayjobs.com'), 'myworkdayjobs.com');
+  assert.equal(reportHost('careers.acme.co.in'), 'acme.co.in');
+  const report = buildFieldReport(mem);
+  assert.ok(report.includes('myworkdayjobs.com · "Preferred First Name" · Shortlist filled it as first name · I cleared it'), report);
+  assert.ok(report.includes('lever.co · "Notice period (days)"'), report);
+  assert.ok(!/Rahul|\b30\b|LinkedIn|Acme|acme\./.test(report), `report leaks values or company sites: ${report}`);
+  assert.equal(buildFieldReport({}), '');
+
+  // Size cap
+  let big = {};
+  for (let i = 0; i < 450; i++) big = recordCorrection(big, { host: `s${i}.example.com`, label: `Question number ${'x'.repeat(i % 5)} ${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26) % 26)}`, from: '', to: 'a much longer answer that is site specific and not short at all, well over eighty characters in total length', controlType: 'textarea' }, i);
+  assert.ok(Object.keys(big).length <= 400);
+}
+
+function longJdForMeta() { return 'We are hiring a Senior Backend Engineer to design scalable Java microservices, Kubernetes clusters, and cloud APIs for our global payments platform.'; }
 
 console.log('ALL ASSERTIONS PASSED');
