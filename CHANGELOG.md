@@ -6,6 +6,11 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+
+### Added
+- **Read jobs on any site, plain-text autofill, stricter resume writing & name-field learning** ([#29](https://github.com/imRahul05/shortliistt/pull/29)) — by @imRahul05 (`Docs`, `Extension`, `Extraction`, `Widget`)
+  - Applies the two production-ready patches on top of `main`: 1. **Read jobs on any site, plain-text autofill, stricter resume writing** (`shortliistt-production-ready`) 2. **Keep name fields right and learn from the user's form edits** (`shortliistt-name-fields-
+
 ### Changed
 - **Job reading on any site:** New `content/job-meta.js` cleans title, company and location from site selectors, structured data, headings and the page title (LinkedIn, Indeed, Greenhouse, Lever, Workday, Naukri, Glassdoor and unknown career pages). Removes "Job Application for…", "| Careers", "(m/w/d)", "· 2 weeks ago · applicants" and similar noise, and never takes a job board's name as the company.
 - **Gemini Nano refinement, grounded:** When a field is weak, on-device AI (or a local model) suggests title, company and location, and a value is kept only if its words appear on the page. The side panel and the on-page card now share the same refined result. Works the same with AI turned off.
