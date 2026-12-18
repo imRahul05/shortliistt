@@ -11,6 +11,7 @@ import { $, $$, toast, md, download, busy, scoreClass, scoreColor, ICON, MARK, f
 import { escapeHtml as esc, debounce, toPlainText } from '../lib/text.js';
 import { queueStats, formatScheduleLabel, DEFAULT_SCHEDULE, normQueueUrl } from '../lib/queue.js';
 import { REPO_URL, SNOOZE_MS, DEFAULT_FEEDBACK_STATE, shouldShowFeedbackPrompt, buildGitHubFeedbackUrl } from '../lib/feedback.js';
+import { forgetEntry, buildFieldReport } from '../lib/field-memory.js';
 
 let S = await getState();
 let job = null, jobA = null, match = null, aiState = 'unsupported', aiEngine = null, currentTabId = null;
@@ -2136,6 +2137,7 @@ const STORE = [
   { keys: ['letters'], label: 'Cover letters', clear: 'Clear', reset: { letters: {} }, n: d => count(d.letters) },
   { keys: ['history'], label: 'Job history', clear: 'Clear', reset: { history: [] }, n: d => count(d.history) },
   { keys: ['applications'], label: 'Application tracker', clear: 'Clear', reset: { applications: {} }, n: d => count(d.applications), ask: 'Clear your application tracker? Statuses and follow-up reminders will be lost.' },
+  { keys: ['fieldMemory'], label: 'Learned from your edits', clear: 'Clear', reset: { fieldMemory: {} }, n: d => Object.values(d.fieldMemory || {}).filter(e => e?.host !== '*').length },
   { keys: ['accounts'], label: 'Saved site logins', clear: 'Forget all', reset: { accounts: {} }, n: d => count(d.accounts), ask: 'Forget every saved job-site login? Make sure you know these passwords (or can reset them) first.' },
 ];
 async function renderStorage() {
@@ -2164,6 +2166,48 @@ $('#stRows').addEventListener('click', async e => {
 $('#stModel').addEventListener('click', () => chrome.tabs.create({ url: 'chrome://on-device-internals' }).catch(() => toast('Open chrome://on-device-internals in a new tab')));
 chrome.storage.onChanged.addListener((_, area) => { if (area === 'local' && !$('#tab-profile').hidden) renderStorage(); });
 renderStorage();
+
+/* ---------------- Learned from your edits: view, forget, turn off, share mistakes (labels only) ---------------- */
+async function renderLearned() {
+  const { fieldMemory = {}, settings = {} } = await chrome.storage.local.get(['fieldMemory', 'settings']);
+  $('#setLearn').checked = settings.learnFromEdits !== false;
+  const rows = Object.entries(fieldMemory).filter(([, e]) => e && e.host !== '*').sort((a, b) => (b[1].at || 0) - (a[1].at || 0));
+  $('#lrnCount').textContent = rows.length ? String(rows.length) : '';
+  $('#lrnShare').disabled = !buildFieldReport(fieldMemory);
+  $('#lrnRows').innerHTML = rows.length
+    ? rows.slice(0, 60).map(([k, e]) => `<div class="lrn-row"><div style="min-width:0"><div><b>${esc(e.label)}</b> <span class="muted">· ${esc(e.host)}</span></div>
+        <div class="lrn-what">${e.skip ? 'Leave empty' : `Fill with: ${esc(String(e.to).slice(0, 80))}`}</div></div>
+        <button type="button" class="btn small ghost" data-lrn="${esc(k)}">Forget</button></div>`).join('')
+    : '<div class="muted small">Nothing yet. Edit a field after autofill and it shows up here.</div>';
+}
+$('#lrnRows').addEventListener('click', async e => {
+  const b = e.target.closest('[data-lrn]'); if (!b) return;
+  const { fieldMemory = {} } = await chrome.storage.local.get('fieldMemory');
+  await chrome.storage.local.set({ fieldMemory: forgetEntry(fieldMemory, b.dataset.lrn) });
+  renderLearned();
+});
+$('#setLearn').addEventListener('change', async e => {
+  S.settings.learnFromEdits = e.target.checked;
+  const { settings = {} } = await chrome.storage.local.get('settings');
+  await chrome.storage.local.set({ settings: { ...settings, learnFromEdits: e.target.checked } });
+  toast(e.target.checked ? 'Shortlist will learn from your edits' : 'Learning from edits is off');
+});
+$('#lrnShare').addEventListener('click', async () => {
+  const { fieldMemory = {} } = await chrome.storage.local.get('fieldMemory');
+  $('#lrnPreview').textContent = buildFieldReport(fieldMemory) || 'No mistakes to report yet.';
+  $('#lrnShareBox').hidden = false;
+});
+$('#lrnShareCancel').addEventListener('click', () => { $('#lrnShareBox').hidden = true; });
+$('#lrnOpenIssue').addEventListener('click', () => {
+  const message = $('#lrnPreview').textContent;
+  const version = chrome.runtime.getManifest?.().version || '';
+  const chromeMatch = /Chrome\/([\d.]+)/.exec(navigator.userAgent);
+  const url = buildGitHubFeedbackUrl({ kind: 'bug', title: 'Autofill field mistakes', message, version, browser: chromeMatch ? `Chrome ${chromeMatch[1]}` : 'Chrome' });
+  chrome.tabs.create({ url });
+  $('#lrnShareBox').hidden = true;
+});
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.fieldMemory && !$('#tab-profile').hidden) renderLearned(); });
+renderLearned();
 
 /* ---------------- This device vs the AI requirements (what the browser can tell us) ---------------- */
 async function renderDevCheck() {

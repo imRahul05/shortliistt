@@ -11,6 +11,7 @@ import { toPlainText } from '../lib/text.js';
 import { scrubCliches, findCliches, bulletIsGrounded, WRITING_GUIDE, RESUME_RULES } from '../lib/ai-guide.js';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { recordCorrection, learnedForInjection, lookupLearned, forgetEntry, buildFieldReport, reportHost, normFieldLabel, SENSITIVE_FIELD_RE } from '../lib/field-memory.js';
 import { md } from '../lib/ui.js';
 import { shouldShowFeedbackPrompt, buildGitHubFeedbackUrl, SNOOZE_MS } from '../lib/feedback.js';
 const text = cleanResumeText(RESUME);
@@ -351,6 +352,82 @@ assert.equal(bulletIsGrounded('Cut p99 latency by 40% for 3 services', 'Cut p99 
 const tplSum = templateSummary({ profile: {}, match: finalMatch, jobA, model: m90, keywords: finalMatch.keywords.filter(k => !k.found) });
 assert.ok(!/known for|excited to|passionate/i.test(tplSum), `Template summary has filler: ${tplSum}`);
 assert.ok(findCliches(tplSum).length === 0, `Template summary has clichés: ${tplSum}`);
+
+// ---------- Autofill: name fields. Preferred / middle / other names never get the first or full name ----------
+{
+  const rulesSrc = autofillSrc.slice(autofillSrc.indexOf('const RULES = ['), autofillSrc.indexOf('];', autofillSrc.indexOf('const RULES = [')) + 2);
+  const RULES = vm.runInNewContext(rulesSrc.replace('const RULES =', '(').replace(/;$/, '') + ')');
+  const keyFor = label => { for (const [k, re] of RULES) if (re.test(label.toLowerCase())) return k; return null; };
+  assert.equal(keyFor('First name'), 'first');
+  assert.equal(keyFor('Last name'), 'last');
+  assert.equal(keyFor('Full name'), 'full');
+  assert.equal(keyFor('Preferred first name'), 'preferred');
+  assert.equal(keyFor('preferredname--firstname First Name'), 'preferred', 'Workday preferred-name section');
+  assert.equal(keyFor('Preferred Name'), 'preferred');
+  assert.equal(keyFor('Middle name'), 'middle');
+  assert.equal(keyFor('legalnamesection_middlename Middle Name'), 'middle');
+  assert.equal(keyFor('Middle initial'), 'middle');
+  assert.equal(keyFor('Nickname'), 'preferred');
+  assert.equal(keyFor('Maiden name'), 'otherName');
+  assert.equal(keyFor('Preferred work location'), 'location');
+  assert.equal((autofillSrc.match(/middle: p\.middleName \|\| '', preferred: p\.preferredName \|\| '', otherName: ''/g) || []).length, 2, 'both injected scripts fill these only from the profile');
+  assert.ok(/OWN_NAME_KEYS\.includes\(key\)/.test(autofillSrc), 'screening / AI answers never fill own-name fields');
+  assert.ok(/NO_GUESS_KEYS = \['middle', 'preferred', 'otherName', 'skip'\]/.test(readFileSync(new URL('../background.js', import.meta.url), 'utf8')));
+}
+
+// ---------- Learning from the user's edits (local only) ----------
+{
+  // The injected copies must match lib/field-memory.js exactly, or learned fields would never be found again.
+  const copies = autofillSrc.match(/const normFieldLabel = l => (.+);\n/g) || [];
+  assert.equal(copies.length, 2);
+  const injectedNorm = vm.runInNewContext(copies[0].replace('const normFieldLabel = ', '(').replace(/;\n$/, ')'));
+  for (const l of ['Preferred First Name *', 'Notice period (in days)', 'Ihr Vorname', 'Q3: Why us?', '']) assert.equal(injectedNorm(l), normFieldLabel(l));
+  assert.equal((autofillSrc.match(/const SENSITIVE_FIELD_RE = (\/.+\/i);/g) || []).length, 2);
+  assert.ok(autofillSrc.includes(`const SENSITIVE_FIELD_RE = ${SENSITIVE_FIELD_RE.toString()};`), 'injected SENSITIVE_FIELD_RE matches the module');
+
+  const t0 = 1_000_000;
+  let mem = {};
+  mem = recordCorrection(mem, { host: 'acme.wd5.myworkdayjobs.com', label: 'Preferred First Name', key: 'first', from: 'Rahul', to: '', controlType: 'text' }, t0);
+  const e1 = mem['acme.wd5.myworkdayjobs.com|preferred first name'];
+  assert.equal(e1.skip, true); assert.equal(e1.kind, 'cleared');
+  assert.equal(mem['*|preferred first name'].skip, true, 'a cleared field is skipped on every site');
+  mem = recordCorrection(mem, { host: 'jobs.lever.co', label: 'Notice period (days)', key: 'notice', from: '30 days', to: '30', controlType: 'text' }, t0 + 1);
+  mem = recordCorrection(mem, { host: 'boards.greenhouse.io', label: 'How did you hear about us?', key: '', from: '', to: 'LinkedIn', controlType: 'select' }, t0 + 2);
+  mem = recordCorrection(mem, { host: 'boards.greenhouse.io', label: 'Why do you want to work at Acme?', key: '', from: '', to: 'Because I build payment systems.\nAnd I like Acme.', controlType: 'textarea' }, t0 + 3);
+  assert.equal(mem['*|why do you want to work at acme'], undefined, 'long answers stay on their own site');
+  assert.equal(recordCorrection(mem, { host: 'x.com', label: 'Password', from: '', to: 'hunter2' }), mem, 'passwords are never learned');
+  assert.equal(recordCorrection(mem, { host: 'x.com', label: 'PAN number', from: '', to: 'ABCDE1234F' }), mem, 'ID numbers are never learned');
+  assert.equal(recordCorrection(mem, { host: 'x.com', label: 'Date of birth', from: '', to: '01/01/1990' }), mem);
+  assert.equal(recordCorrection(mem, { host: 'x.com', label: 'City', from: 'Pune', to: 'Pune' }), mem, 'no change, nothing learned');
+
+  const inj = learnedForInjection(mem);
+  assert.deepEqual(lookupLearned(inj, 'acme.wd5.myworkdayjobs.com', 'Preferred First Name *'), { skip: true });
+  assert.deepEqual(lookupLearned(inj, 'careers.other.com', 'Preferred first name'), { skip: true });
+  assert.deepEqual(lookupLearned(inj, 'boards.greenhouse.io', 'Notice period (days)'), { v: '30' }, 'short answers carry to other sites');
+  assert.deepEqual(lookupLearned(inj, 'boards.greenhouse.io', 'Why do you want to work at Acme?'), { v: 'Because I build payment systems.\nAnd I like Acme.' });
+  assert.equal(lookupLearned(inj, 'jobs.lever.co', 'Why do you want to work at Acme?'), null);
+  assert.equal(lookupLearned(inj, 'jobs.lever.co', 'Portfolio URL'), null);
+
+  // Forget one field
+  const m2 = forgetEntry(mem, 'acme.wd5.myworkdayjobs.com|preferred first name');
+  assert.equal(m2['*|preferred first name'], undefined);
+  assert.ok(m2['jobs.lever.co|notice period days']);
+
+  // The report the user can choose to post: labels and job-board domains only, never values
+  assert.equal(reportHost('acme.wd5.myworkdayjobs.com'), 'myworkdayjobs.com');
+  assert.equal(reportHost('careers.acme.co.in'), 'acme.co.in');
+  const report = buildFieldReport(mem);
+  assert.ok(report.includes('myworkdayjobs.com · "Preferred First Name" · Shortlist filled it as first name · I cleared it'), report);
+  assert.ok(report.includes('lever.co · "Notice period (days)"'), report);
+  assert.ok(!/Rahul|\b30\b|LinkedIn|Acme|acme\./.test(report), `report leaks values or company sites: ${report}`);
+  assert.equal(buildFieldReport({}), '');
+
+  // Size cap
+  let big = {};
+  for (let i = 0; i < 450; i++) big = recordCorrection(big, { host: `s${i}.example.com`, label: `Question number ${'x'.repeat(i % 5)} ${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26) % 26)}`, from: '', to: 'a much longer answer that is site specific and not short at all, well over eighty characters in total length', controlType: 'textarea' }, i);
+  assert.ok(Object.keys(big).length <= 400);
+}
+
 function longJdForMeta() { return 'We are hiring a Senior Backend Engineer to design scalable Java microservices, Kubernetes clusters, and cloud APIs for our global payments platform.'; }
 
 console.log('ALL ASSERTIONS PASSED');

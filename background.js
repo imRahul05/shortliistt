@@ -6,6 +6,7 @@ import { templateLetter, defaultLetterMeta, relevantEntries } from './lib/letter
 import { aiAvailability, aiCoverLetter, aiShortAnswer, ask, downloadModel, getActiveAIEngine, probeLocalAI, clearLocalAICache, aiMapFormFields, askVisualStep, needsExtractionClean, aiNormalizeJobMeta } from './lib/ai.js';
 import { sanitizeCompany } from './lib/ai-guide.js';
 import { toPlainText } from './lib/text.js';
+import { recordCorrection, learnedForInjection } from './lib/field-memory.js';
 import { scanForm, autofillPage, clickAction, scrollToField, fillCoverLetter, generatePassword, executeVisualAction } from './lib/autofill.js';
 import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from './lib/screening.js';
 import { upsertApp, getApps, appKey, dueFollowUps, daysAgo } from './lib/tracker.js';
@@ -363,6 +364,16 @@ async function quickTailorForTab(tabId) {
   const fileName = `${formatResumeFilename(model, targetJob, settings?.resumeNameFmt || 'name_role')}.docx`;
   return { ok: true, before, after, fileName, jobUrl: targetJob.url, title: targetJob.title || '' };
 }
+// Middle / preferred / other names, and fields the user cleared last time: never guessed by screening answers or AI.
+const NO_GUESS_KEYS = ['middle', 'preferred', 'otherName', 'skip'];
+
+/** The user's own corrections to earlier autofills (lib/field-memory.js), in the form the page scripts read. */
+async function learnedFields(settings) {
+  if (settings?.learnFromEdits === false) return {};
+  const { fieldMemory = {} } = await chrome.storage.local.get('fieldMemory');
+  return learnedForInjection(fieldMemory);
+}
+
 async function scanTab(tabId) {
   const { profile, baseProfile, profileData, resume, resumes, accounts, photo, tailored, currentJob, settings } = await mergedAutofillProfile();
   const resMeta = await resolveResumeForTab(tabId, resume, tailored, currentJob, settings, false, resumes, baseProfile, profileData);
@@ -373,6 +384,7 @@ async function scanTab(tabId) {
     hasPhoto: !!photo?.dataURL,
     photoName: photo?.name || '',
     hasPassword: true,
+    learned: await learnedFields(settings),
   };
   const res = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: scanForm, args: [profile, scanOpts] }).catch(() => []);
   const frames = res.filter(r => r.result).map(r => ({ ...r.result, frameId: r.frameId }));
@@ -387,7 +399,7 @@ async function scanTab(tabId) {
   const knowledge = resume?.text ? buildCandidateKnowledge({ resumeText: resume.text, tailoredText, job: targetJob, profile }) : null;
   let screeningHits = 0;
   const fields = rawFields.map(fld => {
-    if (knowledge && fld.status === 'missing' && fld.controlType !== 'file') {
+    if (knowledge && fld.status === 'missing' && fld.controlType !== 'file' && !NO_GUESS_KEYS.includes(fld.matchedKey)) {
       const ans = answerScreeningQuestion(fld.label, knowledge);
       if (ans) {
         screeningHits++;
@@ -475,7 +487,7 @@ async function autofillTab(tabId, opts = {}) {
   }
   let aiMapped = 0;
   const unmatchedFields = (scan.fields || []).filter(f =>
-    f.status === 'missing' && f.id && !customAnswers[f.id] && (!selectedSet || selectedSet.has(f.id)) && f.controlType !== 'file'
+    f.status === 'missing' && f.id && !customAnswers[f.id] && (!selectedSet || selectedSet.has(f.id)) && f.controlType !== 'file' && !NO_GUESS_KEYS.includes(f.matchedKey)
   );
   if (opts.smartAI && unmatchedFields.length) {
     try {
@@ -533,6 +545,8 @@ async function autofillTab(tabId, opts = {}) {
     overwrite: !!opts.overwrite,
     agreeTerms: opts.agreeTerms === true, // consent boxes are the user's to tick
     customAnswers,
+    learned: await learnedFields(settings),
+    learn: settings?.learnFromEdits !== false,
   };
   const res = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: autofillPage, args: [profile, file, fillOpts] }).catch(e => { throw new Error('Can’t access this page: ' + e.message); });
   const t = res.reduce((a, r) => ({
@@ -1317,6 +1331,17 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     checkSchedule(true)
       .then(res => reply({ ok: true, ...res }))
       .catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+
+  if (msg?.type === 'field-correction' && sender?.tab) {
+    (async () => {
+      const { fieldMemory = {}, settings = {} } = await chrome.storage.local.get(['fieldMemory', 'settings']);
+      if (settings.learnFromEdits === false) return reply({ saved: false });
+      const next = recordCorrection(fieldMemory, msg);
+      if (next !== fieldMemory) await chrome.storage.local.set({ fieldMemory: next });
+      reply({ saved: next !== fieldMemory });
+    })().catch(() => reply({ saved: false }));
     return true;
   }
 

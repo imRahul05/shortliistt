@@ -26,6 +26,7 @@ lib/
   letter.js              Cover letter template & metadata helpers
   ai.js                  Chrome built-in AI (Prompt, Summarizer, Proofreader APIs) + prompt builders
   ai-guide.js            Shared AI writing rules, candidate facts, and `[placeholder]` cleaner
+  field-memory.js        Learn from the user's edits to autofilled fields (`fieldMemory` in storage): record, look up, forget, anonymous report
   autofill.js            Self-contained injected scripts (`scanForm`, `autofillPage`, `clickAction`, `scrollToField`) for chrome.scripting.executeScript
   storage.js             chrome.storage.local keys, defaults (`DEFAULT_SETTINGS`), import/export
   tracker.js             Application tracker statuses & 7-day follow-up notifications
@@ -46,9 +47,10 @@ website/                 Next.js landing page (separate project; do not touch fo
 7. **Consent boxes**: Terms/consent/certify checkboxes are never ticked automatically. `autofillPage` ticks them only when called with `agreeTerms: true`, which no UI does; Smart Fill stops before Next and the computer-use agent pauses so the user ticks them.
 8. **Plain text in forms**: AI output can contain Markdown. Anything written into a page field or shown as an answer goes through `toPlainText` (`lib/text.js`; inline copy in `autofillPage`), and `fitValue` trims it to the field (single line for inputs, maxlength, numbers for number inputs).
 9. **Resume writing**: Summaries and bullets follow `RESUME_RULES` and `BANNED_PHRASES` in `lib/ai-guide.js`. AI output passes `scrubCliches`, and rewritten bullets must pass `bulletIsGrounded` (no new numbers or skills) or the original bullet is kept.
-10. **Deterministic scoring**: `lib/matcher.js` never calls AI. Must-have skill caps: missing >=3 non-generic must-haves caps score at 55; missing >=1 caps at 75.
-11. **Storage**: Everything lives in `chrome.storage.local` (`resume`, `profile`, `profileData`, `settings`, `currentJob`, `tailored`, `letters`, `history`, `tracker`, `accounts`, `photo`).
-12. **Release workflow**: `.github/workflows/release.yml` runs `node test/run.mjs` on pushes to `main` touching extension files and publishes a versioned zip.
+10. **Name fields & learned edits**: `middle`, `preferred` and `otherName` rules sit before `first`/`last` in both RULES copies and fill only from `profile.middleName` / `preferredName`; screening and AI answers never fill them (`OWN_NAME_KEYS`, `NO_GUESS_KEYS`). User corrections are watched in `autofillPage` (trusted input only, never secrets or ID numbers), stored by `lib/field-memory.js`, and applied before AI. The injected copies of `normFieldLabel` and `SENSITIVE_FIELD_RE` must match the module (tests check this).
+11. **Deterministic scoring**: `lib/matcher.js` never calls AI. Must-have skill caps: missing >=3 non-generic must-haves caps score at 55; missing >=1 caps at 75.
+12. **Storage**: Everything lives in `chrome.storage.local` (`resume`, `profile`, `profileData`, `settings`, `currentJob`, `tailored`, `letters`, `history`, `tracker`, `accounts`, `photo`, `fieldMemory`).
+13. **Release workflow**: `.github/workflows/release.yml` runs `node test/run.mjs` on pushes to `main` touching extension files and publishes a versioned zip.
 
 ## Verification
 Run the Node test suite after every change:
