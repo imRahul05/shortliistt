@@ -6,7 +6,12 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
-_No unreleased changes yet._
+### Changed
+- **Job reading on any site:** New `content/job-meta.js` cleans title, company and location from site selectors, structured data, headings and the page title (LinkedIn, Indeed, Greenhouse, Lever, Workday, Naukri, Glassdoor and unknown career pages). Removes "Job Application for…", "| Careers", "(m/w/d)", "· 2 weeks ago · applicants" and similar noise, and never takes a job board's name as the company.
+- **Gemini Nano refinement, grounded:** When a field is weak, on-device AI (or a local model) suggests title, company and location, and a value is kept only if its words appear on the page. The side panel and the on-page card now share the same refined result. Works the same with AI turned off.
+- **Autofill writes plain text:** Markdown from AI answers (bold, bullets, links, headings) is turned into plain text and fitted to each field (single line for inputs, maxlength, numbers for number fields). Cover letters and Q&A answers are plain text too.
+- **Consent boxes are left to you:** Terms and consent checkboxes are no longer ticked by the side panel, the on-page card or Smart Fill (as the README says). Smart Fill stops before Next when one is on the page, and the computer-use agent pauses instead of clicking it.
+- **Resume writing rules:** Summaries and bullets follow plain, specific rules (summary 2–3 sentences, bullets lead with an action verb and keep numbers). Phrases like "known for", "proven track record", "results-driven" and "passionate" are banned and scrubbed. AI-rewritten bullets that add numbers or skills the original lacked are dropped in favour of the original. The template summary no longer says "Known for…" or "Excited to bring…".
 
 ---
 

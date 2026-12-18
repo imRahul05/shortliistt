@@ -8,7 +8,7 @@ import { importGitHub, importLinkedIn, githubUsername, mergeList, KEYS, yearsFro
 import { parseResumeModel, modelToText, modelSections } from '../lib/resume-model.js';
 import { getActiveAIEngine, AI_LABEL, aiInsights, aiAnswer, aiCoverLetter, downloadModel, aiParseResume, aiJobRequirements, summarizeJob } from '../lib/ai.js';
 import { $, $$, toast, md, download, busy, scoreClass, scoreColor, ICON, MARK, fmtMonths, fmtMonth } from '../lib/ui.js';
-import { escapeHtml as esc, debounce } from '../lib/text.js';
+import { escapeHtml as esc, debounce, toPlainText } from '../lib/text.js';
 import { queueStats, formatScheduleLabel, DEFAULT_SCHEDULE, normQueueUrl } from '../lib/queue.js';
 import { REPO_URL, SNOOZE_MS, DEFAULT_FEEDBACK_STATE, shouldShowFeedbackPrompt, buildGitHubFeedbackUrl } from '../lib/feedback.js';
 
@@ -203,13 +203,19 @@ async function scan(manual = false) {
   $('#tab-match')?.classList.add('scanning');
   try {
     // Same frames the on-page card looks at: the page itself, then embedded job boards (confident only).
-    const frames = await chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, files: ['content/extract.js'] });
+    const frames = await chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, files: ['content/job-meta.js', 'content/extract.js'] });
     const top = frames.find(f => f.frameId === 0)?.result;
     const result = top?.ok && (top.confident || manual) ? top : frames.map(f => f.result).find(r => r?.ok && r.confident);
     if (!result?.ok) return setNoJob();
     const own = isOwnContent(result, S.resume?.text, S.profile);
     if (own) return setNoJob(own === 'portfolio' ? 'This is your own portfolio, so there is no job to score here.' : own === 'profile' ? 'This is your own profile page, so there is no job to score here.' : 'This page looks like your own resume, so there is no job to score here.');
     setJob(result);
+    // Same AI refinement the on-page card gets (weak title / company / location only), so both show the same job.
+    chrome.runtime.sendMessage({ type: 'refine-job', job: result }).then(r => {
+      const j = r?.job;
+      if (!j || job !== result) return; // a newer scan replaced this job
+      if (j.title !== result.title || j.company !== result.company || j.location !== result.location) setJob(j);
+    }).catch(() => {});
   } catch (e) { setNoJob(`This page can’t be read (${e.message}).`); }
   finally {
     $('#tab-match')?.classList.remove('scanning');
@@ -982,7 +988,7 @@ async function runPanelAutofill(isAuto = false) {
     : null;
   const overwrite = !isAuto && $('#afOverwrite').checked;
   try {
-    const r = await chrome.runtime.sendMessage({ type: 'autofill', tabId: t.id, selectedIds, overwrite, agreeTerms: true });
+    const r = await chrome.runtime.sendMessage({ type: 'autofill', tabId: t.id, selectedIds, overwrite });
     if (r?.error) throw new Error(r.error);
     for (const rf of (r.fields || [])) {
       if (rf.id) afStatus.set(rf.id, rf.status || 'filled');
@@ -1034,7 +1040,7 @@ $('#smartStepBtn')?.addEventListener('click', async () => {
       didAdvance = true;
       const actLabel = r.clickedLabel || r.nextAction?.label || r.actionLabel || 'Next';
       html += ` Advanced via <b style="color:inherit">${esc(actLabel)}</b>.`;
-    } else if (r.pausedAtSubmit || r.isSubmit || r.submitAction) {
+    } else if (r.readyToSubmit || r.pausedAtSubmit || r.isSubmit || r.submitAction) {
       const subLabel = r.submitLabel || r.submitAction?.label || 'Submit';
       html += ` <b>Paused at final ${esc(subLabel)} — review and submit when ready.</b>`;
     } else if (r.terms) {
@@ -1136,7 +1142,7 @@ $('#qBtn').addEventListener('click', async () => {
   const btn = $('#qBtn'), out = $('#qOut');
   if (!aiOn()) { out.value = `Situation:\nWhat I did:\nResult (numbers):\nWhy it matters for ${jobA?.company || 'this role'}:`; toast('AI unavailable — here is a structure to fill'); return; }
   busy(btn, true, 'Drafting…');
-  try { await aiAnswer({ jobA, resumeText: S.resume.text, question: q, profile: S.profile, match }, { onChunk: t => (out.value = t) }); }
+  try { await aiAnswer({ jobA, resumeText: S.resume.text, question: q, profile: S.profile, match }, { onChunk: t => (out.value = toPlainText(t)) }); }
   catch (e) { out.value = 'AI error: ' + e.message; }
   busy(btn, false);
 });
