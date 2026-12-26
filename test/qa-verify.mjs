@@ -163,6 +163,7 @@ await test('Autofill', 'Dropdowns, radio groups, options[], section, and consent
   assert.ok(autofillSrc.includes('isWorkdayMulti') && autofillSrc.includes("key: 'Enter'"), 'Workday multiselect Enter search present');
   assert.ok(autofillSrc.includes('opts.agreeTerms === true'), 'consent checkboxes never auto-ticked');
   assert.ok(autofillSrc.includes('window.__shortlistLastFill = undoEntries'), 'undo snapshot recorded');
+  assert.ok(/controlType === 'combobox'[\s\S]{0,240}recordUndo\(undoTarget\)/.test(autofillSrc), 'combobox records undo snapshot before fillCustomDropdown');
 });
 
 /* ---------------- Suite 3: Context Awareness & UI Wiring ---------------- */
@@ -194,6 +195,11 @@ await test('UI/UX', 'Widget has click-to-scroll, Undo button, per-site pause, an
   assert.ok(widgetSrc.includes('data-a="mute-host"'), 'per-site pause button');
   assert.ok(widgetSrc.includes('flow.fromUrl !== location.href'), 'auto-flow requires transition');
   assert.ok(badgesSrc.includes('Scoring…') && badgesSrc.includes('card-score-update'), 'progressive list badges');
+});
+
+await test('List-Badges', 'Supports LinkedIn SDUI /jobs/search-results/ componentkey job cards', () => {
+  assert.ok(badgesSrc.includes('job-card-component-ref-'), 'SDUI componentkey card selector present');
+  assert.ok(badgesSrc.includes('https://www.linkedin.com/jobs/view/${ckJobId}'), 'canonical LinkedIn view URL derived from componentkey');
 });
 
 /* ---------------- Summary Report ---------------- */

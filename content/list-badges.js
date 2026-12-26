@@ -8,7 +8,7 @@
     {
       name: 'linkedin',
       host: /(^|\.)linkedin\.com$/i,
-      card: '.job-card-container, li[data-occludable-job-id], .jobs-search-results__list-item, .base-card.job-search-card, .discovery-templates-entity-item, li.jobs-home-scalable-list__item',
+      card: '.job-card-container, li[data-occludable-job-id], .jobs-search-results__list-item, .base-card.job-search-card, .discovery-templates-entity-item, li.jobs-home-scalable-list__item, [componentkey^="job-card-component-ref-"][role="button"]',
       linkSelector: 'a[href*="/jobs/view/"], a[href*="currentJobId="]',
       title: 'a.job-card-list__title--link, a.job-card-container__link, .artdeco-entity-lockup__title a, .base-search-card__title, a[href*="/jobs/view/"], a[href*="currentJobId="]',
       company: '.artdeco-entity-lockup__subtitle, .job-card-container__primary-description, .base-search-card__subtitle',
@@ -325,7 +325,17 @@
     const title = cleanTitleText(titleEl);
     if (!title || title.length < 3 || title.length > 140 || /^(show all|see all|view all|unlock premium|post a free job)/i.test(title)) return null;
 
-    const company = portal.company ? clean(el.querySelector(portal.company)?.textContent) : '';
+    let company = portal.company ? clean(el.querySelector(portal.company)?.textContent) : '';
+    const ckJobId = portal.name === 'linkedin' ? (el.getAttribute('componentkey') || '').match(/job-card-component-ref-(\d{6,})/)?.[1] || '' : '';
+    if (!company && ckJobId) {
+      for (const p of el.querySelectorAll('p')) {
+        if (p.contains(titleEl) || titleEl.contains(p)) continue;
+        const txt = clean(p.textContent);
+        if (!txt || txt === title || txt.length > 80 || /^(posted|easy apply|viewed|applied|promoted|actively reviewing)/i.test(txt)) continue;
+        company = txt;
+        break;
+      }
+    }
     const experience = portal.experience ? clean(el.querySelector(portal.experience)?.textContent) : '';
     const skills = portal.skills
       ? [...el.querySelectorAll(portal.skills)].map(x => clean(x.textContent)).filter(t => t && t.length <= 36).slice(0, 14)
@@ -335,6 +345,7 @@
     const linkEl = titleEl.closest('a') || el.querySelector('a[href]');
     let url = '';
     try { if (linkEl?.href) url = new URL(linkEl.href, location.href).href; } catch {}
+    if (!url && ckJobId) url = `https://www.linkedin.com/jobs/view/${ckJobId}`;
 
     return { titleEl, title, company, experience, skills, snippet, url };
   }
@@ -400,6 +411,22 @@
     const seenAnchors = new Set();
     const seenJobIds = new Set();
     const jobIdOf = href => (String(href || '').match(/(?:\/jobs\/view\/|currentJobId=)(\d{6,})/) || [])[1] || '';
+
+    // LinkedIn's newer SDUI /jobs/search-results/ cards use div[componentkey^="job-card-component-ref-"][role="button"] without <a> links.
+    if (portal.name === 'linkedin') {
+      for (const card of [...document.querySelectorAll('[componentkey^="job-card-component-ref-"][role="button"]')].slice(0, 60)) {
+        const jid = (card.getAttribute('componentkey') || '').match(/job-card-component-ref-(\d{6,})/)?.[1] || '';
+        if (jid && seenJobIds.has(jid)) continue;
+        const hiddenSpan = card.querySelector('span[aria-hidden="true"]');
+        const titleHost = (hiddenSpan && hiddenSpan.parentElement && hiddenSpan.parentElement !== card)
+          ? hiddenSpan.parentElement
+          : (hiddenSpan || card.querySelector('p'));
+        if (!titleHost) continue;
+        if (jid) seenJobIds.add(jid);
+        seenAnchors.add(titleHost);
+        pairs.push({ el: card, titleEl: titleHost });
+      }
+    }
 
     // On LinkedIn, link-based discovery is the most resilient across Jobs Home, Search, Collections, and Recommended.
     if (portal.linkSelector) {
