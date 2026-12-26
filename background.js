@@ -2,6 +2,7 @@
 import { analyzeJob, matchJob, scoreJobCard, pickBestResume, allResumes, effectiveProfile, isOwnContent } from './lib/matcher.js';
 import { parseResumeModel, modelToText, modelSections, addSkills, alignHeadline, reorderSkills, prioritizeBullets, templateSummary, setSummary, formatResumeFilename, missingFromResume, addEntry, dedupeModel } from './lib/resume-model.js';
 import { modelToDocx, letterToDocx } from './lib/docx.js';
+import { modelToPdf } from './lib/pdf-export.js';
 import { templateLetter, defaultLetterMeta, relevantEntries } from './lib/letter.js';
 import { aiAvailability, aiCoverLetter, aiShortAnswer, ask, downloadModel, getActiveAIEngine, probeLocalAI, clearLocalAICache, aiMapFormFields, askVisualStep, needsExtractionClean, aiNormalizeJobMeta } from './lib/ai.js';
 import { sanitizeCompany } from './lib/ai-guide.js';
@@ -305,28 +306,63 @@ async function resolveTargetJob(tabId, currentJob) {
   if (currentJob?.url && currentJob?.description) return currentJob;
   return tj || currentJob || null;
 }
-async function resolveResumeForTab(tabId, resume, tailored, currentJob, settings = {}, buildFile = false, resumes = [], baseProfile = {}, profileData = {}) {
-  const tab = await chrome.tabs.get(tabId).catch(() => null);
-  const tj = await tabJob(tabId).catch(() => null);
-  const candidates = [tab?.url, tj?.url, currentJob?.url].filter(Boolean);
-  let matchedModel = null, matchedJob = null;
-  for (const url of candidates) {
-    if (tailored?.[url]) {
-      matchedModel = tailored[url];
-      matchedJob = (tj?.url === url ? tj : currentJob?.url === url ? currentJob : null);
-      break;
+const PDF_MIME = 'application/pdf';
+
+function findTailoredEntry(tailored, urls = [], targetJob = null) {
+  if (!tailored || typeof tailored !== 'object') return null;
+  // Tier 1: Exact or normalized URL match across tab / tabJob / currentJob
+  for (const url of urls) {
+    if (!url) continue;
+    if (tailored[url]) return { model: tailored[url], key: url };
+    const n = normJobUrl(url);
+    if (n && tailored[n]) return { model: tailored[n], key: n };
+    if (n) {
+      for (const [k, m] of Object.entries(tailored)) {
+        if (m && normJobUrl(k) === n) return { model: m, key: k };
+      }
     }
   }
-  if (matchedModel) {
-    const base = formatResumeFilename(matchedModel, matchedJob || currentJob, settings?.resumeNameFmt || 'name_role');
-    const name = `${base}.docx`;
-    if (!buildFile) return { name, tailored: true, hasFile: true };
-    const dataURL = await blobToDataURL(modelToDocx(matchedModel), DOCX_MIME);
-    return { dataURL, name, tailored: true, hasFile: true };
+  // Tier 2: Cross-tab / outer-ATS fallback by recent (company + role title) within 2 hours
+  const tComp = String(targetJob?.company || '').trim().toLowerCase();
+  const tTitle = String(targetJob?.title || '').trim().toLowerCase();
+  if (tComp || tTitle) {
+    const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+    let best = null;
+    for (const [k, m] of Object.entries(tailored)) {
+      const meta = m?._meta;
+      if (!meta || (meta.at && meta.at < cutoff)) continue;
+      const mComp = String(meta.company || '').trim().toLowerCase();
+      const mTitle = String(meta.title || '').trim().toLowerCase();
+      const compHit = tComp && mComp && (mComp.includes(tComp) || tComp.includes(mComp));
+      const titleHit = tTitle && mTitle && (mTitle.includes(tTitle) || tTitle.includes(mTitle));
+      if ((compHit && titleHit) || (compHit && !tTitle) || (titleHit && !tComp)) {
+        if (!best || (meta.at || 0) > (best.at || 0)) best = { model: m, key: k, at: meta.at || 0 };
+      }
+    }
+    if (best) return { model: best.model, key: best.key };
+  }
+  return null;
+}
+
+async function resolveResumeForTab(tabId, resume, tailored, currentJob, settings = {}, buildFile = false, resumes = [], baseProfile = {}, profileData = {}, preferPdf = false) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const tj = await tabJob(tabId).catch(() => null);
+  const targetJob = (tj?.description ? tj : currentJob?.description ? currentJob : (tj || currentJob || null));
+  const candidates = [tab?.url, tj?.url, currentJob?.url].filter(Boolean);
+  const hit = findTailoredEntry(tailored, candidates, targetJob);
+  if (hit?.model) {
+    const matchedJob = (tj?.url && (tj.url === hit.key || normJobUrl(tj.url) === normJobUrl(hit.key))) ? tj : (currentJob || targetJob);
+    const base = formatResumeFilename(hit.model, matchedJob, settings?.resumeNameFmt || 'name_role');
+    const ext = preferPdf ? 'pdf' : 'docx';
+    const name = `${base}.${ext}`;
+    if (!buildFile) return { name, tailored: true, hasFile: true, format: ext };
+    const dataURL = preferPdf
+      ? await blobToDataURL(modelToPdf(hit.model), PDF_MIME)
+      : await blobToDataURL(modelToDocx(hit.model), DOCX_MIME);
+    return { dataURL, name, tailored: true, hasFile: true, format: ext };
   }
   // Auto-pick the highest-scoring resume variant for this job when the user has multiple resumes.
   let chosen = resume;
-  const targetJob = (tj?.description ? tj : currentJob?.description ? currentJob : null);
   if (targetJob && allResumes(resume, resumes).length > 1) {
     const picked = pickBestResume(targetJob, resume, resumes, baseProfile, profileData, false);
     if (picked?.best) chosen = picked.best;
@@ -379,7 +415,9 @@ async function quickTailorForTab(tabId) {
   dedupeModel(model);
 
   const after = scoreOf(model);
-  const nextTailored = { ...tailored, [targetJob.url]: model };
+  model._meta = { company: targetJob.company || '', title: targetJob.title || '', at: Date.now() };
+  const storeKey = normJobUrl(targetJob.url) || targetJob.url;
+  const nextTailored = { ...tailored, [storeKey]: model };
   await chrome.storage.local.set({ tailored: nextTailored, currentJob: targetJob });
   const fileName = `${formatResumeFilename(model, targetJob, settings?.resumeNameFmt || 'name_role')}.docx`;
   return { ok: true, before, after, fileName, jobUrl: targetJob.url, title: targetJob.title || '' };
@@ -436,7 +474,8 @@ async function scanTab(tabId) {
   const acc = accounts[best.host];
   const canQuickTailor = !resMeta.tailored && !!resume?.text && !!(targetJob?.url && targetJob?.description);
   const steps = await getTabSteps(tabId);
-  return { ...best, kind, actions, signupAction, coverLetter, fields, steps, tailoredResume: resMeta.tailored, resumeName: resMeta.name, canQuickTailor, tailorJobTitle: targetJob?.title || '', terms: frames.some(f => f.terms), account: acc ? { email: acc.email, at: acc.at } : null };
+  const resumeAccept = frames.map(f => f.resumeAccept).find(Boolean) || '';
+  return { ...best, kind, actions, signupAction, coverLetter, fields, steps, resumeAccept, tailoredResume: resMeta.tailored, resumeName: resMeta.name, canQuickTailor, tailorJobTitle: targetJob?.title || '', terms: frames.some(f => f.terms), account: acc ? { email: acc.email, at: acc.at } : null };
 }
 
 async function coverLetterForTab(tabId, { userPrompt = '' } = {}) {
@@ -494,7 +533,8 @@ async function autofillTab(tabId, opts = {}) {
     accounts[scan.host] = { email: profile.email || existing?.email || '', password, at: existing?.at || Date.now() };
     await chrome.storage.local.set({ accounts });
   } else if (scan.kind === 'signin') password = accounts[scan.host]?.password || null;
-  const resolved = await resolveResumeForTab(tabId, resume, tailored, currentJob, settings, true, resumes, baseProfile, profileData);
+  const preferPdf = !!(scan.resumeAccept && /pdf/i.test(scan.resumeAccept) && !/docx?|wordprocessingml/i.test(scan.resumeAccept));
+  const resolved = await resolveResumeForTab(tabId, resume, tailored, currentJob, settings, true, resumes, baseProfile, profileData, preferPdf);
   const file = resolved.dataURL ? { dataURL: resolved.dataURL, name: resolved.name } : null;
 
   // Collect deterministic screening answers (already enriched in scanTab) + optional on-device AI answers.

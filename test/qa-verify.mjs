@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { normJobUrl, extractJobFromHtml, htmlToPlainText, fetchFullJD } from '../lib/bg-fetch.js';
+import { modelToPdf } from '../lib/pdf-export.js';
 import * as autofill from '../lib/autofill.js';
 import { DEFAULT_SETTINGS } from '../lib/storage.js';
 
@@ -216,6 +217,35 @@ await test('Autofill', 'Ashby real-world rules: GitHub username != email, _syste
   assert.equal(emailRe.test('github please provide your github username'), false, 'GitHub username must not match email');
   assert.equal(fullRe.test('_systemfield_name _systemfield_name type here... name'), true, 'Ashby _systemfield_name must match full name');
   assert.equal(fullRe.test('has someone at linear referred you for this role? if so, please include their name here:'), false, 'Referral question must not match full name');
+});
+
+await test('Autofill', 'Adversarial name guard blocks local/native/emergency/manager/referrer first & last names', () => {
+  const otherRe = /maiden[\s_-]*name|previous[\s_-]*(last[\s_-]*)?names?|former[\s_-]*names?|other[\s_-]*names?|alias|(?:local|native|emergency[\s_-]*contact|manager|supervisor|referrer|referral|reference|spouse|parent|guardian)[\s_-]*(?:(?:first|last|middle|given|family|full)[\s_-]*)?name/;
+  for (const trap of ['local first name', 'local last name', 'native full name', 'emergency contact first name', 'manager name', 'referrer first name']) {
+    assert.equal(otherRe.test(trap), true, `Expected otherName guard to catch "${trap}"`);
+  }
+  for (const real of ['first name', 'last name', 'given name', 'family name', 'full name']) {
+    assert.equal(otherRe.test(real), false, `Real field "${real}" must not be blocked by otherName guard`);
+  }
+  assert.equal((autofillSrc.match(/emergency\[\\s_-\]\*contact/g) || []).length, 2, 'Expanded otherName guard in scanForm + autofillPage');
+});
+
+await test('Resume-Attach', 'Zero-dep modelToPdf generates valid %PDF-1.4 binary and background.js supports PDF + normalized tailored lookup', async () => {
+  const blob = modelToPdf({
+    name: 'Rahul Sharma',
+    headline: 'Senior Software Engineer',
+    contact: 'rahul@example.com | +91 98765 43210',
+    sections: [
+      { title: 'Summary', kind: 'summary', body: 'Distributed systems engineer with 6+ years experience.' },
+      { title: 'Skills', kind: 'skills', body: 'Languages: TypeScript, Java, SQL' },
+    ],
+  });
+  assert.equal(blob.type, 'application/pdf');
+  const txt = await blob.text();
+  assert.ok(txt.startsWith('%PDF-1.4'), 'PDF header present');
+  assert.ok(txt.includes('Rahul Sharma') && txt.includes('%%EOF'), 'PDF contains resume text and EOF');
+  assert.ok(bgSrc.includes('findTailoredEntry') && bgSrc.includes('modelToPdf('), 'Normalized tailored lookup + PDF fallback wired in background.js');
+  assert.ok(autofillSrc.includes('resumeAccept') && autofillSrc.includes("new DragEvent('drop'"), 'accept detection + dropzone fallback wired in autofill.js');
 });
 
 /* ---------------- Summary Report ---------------- */
