@@ -2,6 +2,7 @@
 // Runs in top frame only; stays completely silent on non-job websites or when disabled in Settings.
 (() => {
   if (window.top !== window || window.__shortlistListBadges) return;
+  if (document.contentType && !/html/i.test(document.contentType)) return;
   window.__shortlistListBadges = true;
 
   const PORTALS = [
@@ -97,6 +98,14 @@
     try {
       const u = new URL(raw.trim());
       if (!/^https?:$/i.test(u.protocol)) return '';
+      if (/(^|\.)linkedin\.com$/i.test(u.hostname)) {
+        const jid = u.searchParams.get('currentJobId') || (u.pathname.match(/\/jobs\/view\/(\d+)/) || [])[1];
+        if (jid) return `https://www.linkedin.com/jobs/view/${jid}`;
+      }
+      if (/(^|\.)indeed\.[a-z.]+$/i.test(u.hostname)) {
+        const jk = u.searchParams.get('vjk') || u.searchParams.get('jk');
+        if (jk) return `${u.origin}/viewjob?jk=${encodeURIComponent(jk)}`;
+      }
       const keep = new URLSearchParams();
       for (const [k, v] of u.searchParams.entries()) {
         if (!DROP_PARAMS.has(k.toLowerCase())) keep.append(k, v);
@@ -535,7 +544,10 @@
   // Catch virtualized scroll containers (especially LinkedIn's inner job-list pane).
   document.addEventListener('scroll', () => { if (alive && enabled) schedule(400); }, true);
   if (portal.name === 'linkedin') {
-    setInterval(() => { if (alive && enabled && document.visibilityState === 'visible') scanCards(); }, 2500);
+    const liInterval = setInterval(() => {
+      if (!alive) { clearInterval(liInterval); return; }
+      if (enabled && document.visibilityState === 'visible') scanCards();
+    }, 2500);
   }
 
   chrome.storage.onChanged.addListener((ch, area) => {

@@ -1,6 +1,7 @@
 // Floating match card shown on job pages. Runs in every page; does nothing unless a job posting is detected.
 (() => {
   if (window.__shortlistWidget) return;
+  if (document.contentType && !/html/i.test(document.contentType)) return;
   window.__shortlistWidget = true;
   const isTop = window.top === window;
 
@@ -18,13 +19,21 @@
     let t; const later = ms => { clearTimeout(t); t = setTimeout(scan, ms); };
     later(900);
     const stopAt = Date.now() + 20000;
-    new MutationObserver(() => { if (Date.now() < stopAt) later(1000); }).observe(document.documentElement, { childList: true, subtree: true });
+    const subObs = new MutationObserver(() => {
+      if (Date.now() < stopAt) later(1000);
+      else subObs.disconnect();
+    });
+    subObs.observe(document.documentElement, { childList: true, subtree: true });
     return;
   }
 
+  const ssGet = k => { try { return sessionStorage.getItem(k); } catch { return null; } };
+  const ssSet = (k, v) => { try { sessionStorage.setItem(k, v); } catch {} };
+  const ssDel = k => { try { sessionStorage.removeItem(k); } catch {} };
+
   let alive = true, lastUrl = '', lastHash = '', settleUntil = 0, timer = null, state = null;
   let settings = { widget: true, widgetPos: 'br', widgetStyle: 'dock' };
-  let userMin = sessionStorage.getItem('shortlist-min') === '1';
+  let userMin = ssGet('shortlist-min') === '1';
   let panelOpen = false;
   let expandedWhileOpen = false;
   const isMinimized = () => userMin || (panelOpen && !expandedWhileOpen);
@@ -38,12 +47,17 @@
   const hash = s => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return String(h); };
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  /* ---------- font (Geist, bundled) ---------- */
-  try {
-    const f = document.createElement('style');
-    f.textContent = `@font-face{font-family:"Shortlist Geist";src:url("${chrome.runtime.getURL('lib/fonts/Geist-Variable.woff2')}") format("woff2");font-weight:100 900;font-display:swap}`;
-    document.documentElement.appendChild(f);
-  } catch {}
+  /* ---------- font (Geist, bundled — injected lazily only when widget/drawer renders) ---------- */
+  let fontLoaded = false;
+  const ensureFont = () => {
+    if (fontLoaded) return;
+    fontLoaded = true;
+    try {
+      const f = document.createElement('style');
+      f.textContent = `@font-face{font-family:"Shortlist Geist";src:url("${chrome.runtime.getURL('lib/fonts/Geist-Variable.woff2')}") format("woff2");font-weight:100 900;font-display:swap}`;
+      document.documentElement.appendChild(f);
+    } catch {}
+  };
 
   /* ---------- shadow host (pure DOM, Trusted-Types safe on LinkedIn strict CSP) ---------- */
   const host = document.createElement('shortlist-card');
@@ -297,7 +311,7 @@
     host.style.left = p[1] === 'l' ? '16px' : 'auto';
     host.style.right = p[1] === 'r' ? '16px' : 'auto';
   }
-  function mount() { if (!host.isConnected) document.documentElement.appendChild(host); place(); }
+  function mount() { ensureFont(); if (!host.isConnected) document.documentElement.appendChild(host); place(); }
   function hide() { host.remove(); state = null; }
 
   // Drag the card (by its header), minimized pill anywhere on screen, or dock tab vertically along the right edge.
@@ -439,8 +453,8 @@
     if (!a) return;
     if (el.tagName === 'A') e.preventDefault();
     if (a === 'x') { dismissed.add(location.href); hide(); }
-    if (a === 'min') { userMin = true; expandedWhileOpen = false; sessionStorage.setItem('shortlist-min', '1'); rerenderCurrent(); }
-    if (a === 'expand') { userMin = false; sessionStorage.removeItem('shortlist-min'); if (panelOpen) expandedWhileOpen = true; rerenderCurrent(); }
+    if (a === 'min') { userMin = true; expandedWhileOpen = false; ssSet('shortlist-min', '1'); rerenderCurrent(); }
+    if (a === 'expand') { userMin = false; ssDel('shortlist-min'); if (panelOpen) expandedWhileOpen = true; rerenderCurrent(); }
     if (a === 'show-score') { preferScore = true; rerenderCurrent(); }
     if (a === 'show-form') { preferScore = false; rerenderCurrent(); }
     if (a === 'open') send({ type: 'open-panel' });
@@ -790,19 +804,19 @@
     const hasReadyFields = (r.fields || []).some(f => f.status === 'ready');
     if (r.kind === 'signup') {
       try {
-        const pending = JSON.parse(sessionStorage.getItem('shortlist-auto-signup') || 'null');
+        const pending = JSON.parse(ssGet('shortlist-auto-signup') || 'null');
         if (pending && pending.host === location.hostname && Date.now() - pending.at < 25000) {
-          sessionStorage.removeItem('shortlist-auto-signup');
+          ssDel('shortlist-auto-signup');
           return runAutofill();
         }
       } catch {}
     }
     if (hasReadyFields) {
       try {
-        const flow = JSON.parse(sessionStorage.getItem('shortlist-auto-flow') || 'null');
+        const flow = JSON.parse(ssGet('shortlist-auto-flow') || 'null');
         const stepped = flow && (flow.fromUrl !== location.href || (flow.fromSig && flow.fromSig !== sig));
         if (flow && stepped && flow.host === location.hostname && Date.now() - flow.at < 15000) {
-          sessionStorage.removeItem('shortlist-auto-flow');
+          ssDel('shortlist-auto-flow');
           runAutofill();
         }
       } catch {}
@@ -929,12 +943,24 @@
     if (ps && typeof ps.open === 'boolean') panelOpen = ps.open;
     schedule(700);
   });
-  setInterval(() => { if (alive && location.href !== lastUrl) { formSig = ''; formNote = ''; schedule(500); } }, 700);
-  new MutationObserver(() => {
+  let confirmTimer = null;
+  const scheduleConfirm = () => {
+    if (!state && !form) return;
+    clearTimeout(confirmTimer);
+    confirmTimer = setTimeout(checkConfirmation, 600);
+  };
+  const urlInterval = setInterval(() => {
+    if (!alive) { clearInterval(urlInterval); return; }
+    if (document.visibilityState !== 'visible') return;
+    if (location.href !== lastUrl) { formSig = ''; formNote = ''; schedule(500); }
+  }, 700);
+  const topObs = new MutationObserver(() => {
+    if (!alive) { topObs.disconnect(); return; }
     if (Date.now() < settleUntil || JOB_BOARD.test(location.hostname)) schedule(800);
     if (!NON_JOB_HOST.test(location.hostname) || isMultiPurposeForm()) scheduleForm(900);
-    setTimeout(checkConfirmation, 600);
-  }).observe(document.documentElement, { childList: true, subtree: true });
+    scheduleConfirm();
+  });
+  topObs.observe(document.documentElement, { childList: true, subtree: true });
   /* ---------- Trusted-Types-safe DOM builders (zero innerHTML, works on LinkedIn strict CSP) ---------- */
   const SVG_NS = 'http://www.w3.org/2000/svg';
   function mkSvg(d, opts = {}) {
@@ -1023,7 +1049,7 @@
 
     const iframe = document.createElement('iframe');
     iframe.id = 'frame';
-    iframe.allow = 'clipboard-read; clipboard-write; language-model; summarizer; proofreader';
+    iframe.allow = 'clipboard-read; clipboard-write; language-model; summarizer';
     iframe.src = url;
 
     sh.append(bar, iframe);
@@ -1047,7 +1073,7 @@
         closeStudioOverlay();
         if (form) {
           preferScore = false;
-          if (userMin) { userMin = false; sessionStorage.removeItem('shortlist-min'); }
+          if (userMin) { userMin = false; ssDel('shortlist-min'); }
           runAutofill('✓ Tailored resume saved & attached · ', true);
         } else {
           confirmNote = '<span class="ok" style="color:var(--good);font-weight:600">✓ Tailored resume saved &amp; ready for autofill</span>';
@@ -1138,7 +1164,7 @@
 
     const iframe = document.createElement('iframe');
     iframe.id = 'panelFrame';
-    iframe.allow = 'clipboard-read; clipboard-write; language-model; summarizer; proofreader';
+    iframe.allow = 'clipboard-read; clipboard-write; language-model; summarizer';
     iframe.src = url;
 
     dr.append(bar, iframe);
@@ -1168,11 +1194,9 @@
     else openPanelDrawer();
   }
   // Keep drawer seamlessly open across same-origin multi-step ATS redirects.
-  try {
-    if (sessionStorage.getItem('shortlist-drawer-open') === '1') {
-      setTimeout(() => { if (alive && settings.panelMode !== 'sidepanel') openPanelDrawer(); }, 250);
-    }
-  } catch {}
+  if (ssGet('shortlist-drawer-open') === '1') {
+    setTimeout(() => { if (alive && settings.panelMode !== 'sidepanel') openPanelDrawer(); }, 250);
+  }
 
   // A job detected inside an iframe of this page, manual force-scan, studio drawer, in-page panel drawer, or side panel notifications.
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { normJobUrl, extractJobFromHtml, htmlToPlainText, fetchFullJD } from '../lib/bg-fetch.js';
 import { modelToPdf } from '../lib/pdf-export.js';
+import { scoreJobCard } from '../lib/matcher.js';
 import * as autofill from '../lib/autofill.js';
 import { DEFAULT_SETTINGS } from '../lib/storage.js';
 
@@ -246,6 +247,22 @@ await test('Resume-Attach', 'Zero-dep modelToPdf generates valid %PDF-1.4 binary
   assert.ok(txt.includes('Rahul Sharma') && txt.includes('%%EOF'), 'PDF contains resume text and EOF');
   assert.ok(bgSrc.includes('findTailoredEntry') && bgSrc.includes('modelToPdf('), 'Normalized tailored lookup + PDF fallback wired in background.js');
   assert.ok(autofillSrc.includes('resumeAccept') && autofillSrc.includes("new DragEvent('drop'"), 'accept detection + dropzone fallback wired in autofill.js');
+});
+
+await test('Hardening', 'Zero unguarded sessionStorage, no proofreader feature warning, debounced observer, cached ShadowRoots, and sparse preview cap', () => {
+  // All sessionStorage calls in widget.js must be wrapped in try/catch (via ssGet/ssSet/ssDel or explicit try)
+  const rawSS = widgetSrc.split('\n').filter(l => /\bsessionStorage\./.test(l) && !/\btry\s*\{/.test(l));
+  assert.equal(rawSS.length, 0, `Unguarded sessionStorage lines in widget.js: ${rawSS.join(' | ')}`);
+  assert.ok(!widgetSrc.includes('proofreader'), 'Unrecognized proofreader feature removed from iframe.allow');
+  assert.ok(widgetSrc.includes('subObs.disconnect()') && widgetSrc.includes('scheduleConfirm()'), 'Subframe observer disconnects & checkConfirmation debounced');
+  assert.ok(widgetSrc.includes('!/html/i.test(document.contentType)'), 'Non-HTML document early exit in widget.js');
+  assert.equal((autofillSrc.match(/const shadowCache = new WeakMap\(\);/g) || []).length, 2, 'ShadowRoot WeakMap cache in scanForm + autofillPage');
+  // Sparse preview card with only 2 skills (like Naukri Xoom card) must be confidence-capped <= 76
+  const sparse = scoreJobCard(
+    { title: 'Software Engineer', company: 'Xoom', experience: '1-6 Yrs', skills: ['SQL', 'JavaScript'], snippet: '1+ years relevant experience' },
+    { text: 'Software Engineer with 6 years JavaScript, SQL, TypeScript, React, Node.js', sections: [], profile: { yearsExperience: 6 } }
+  );
+  assert.ok(sparse.score <= 76, `Sparse 2-skill preview should be capped <= 76, got ${sparse.score}`);
 });
 
 /* ---------------- Summary Report ---------------- */
