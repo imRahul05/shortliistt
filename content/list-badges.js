@@ -153,6 +153,8 @@
       .sl-list-badge.good{background:#ecfdf5 !important;color:#065f46 !important;border:1px solid #a7f3d0 !important}
       .sl-list-badge.warn{background:#fffbeb !important;color:#92400e !important;border:1px solid #fde68a !important}
       .sl-list-badge.bad{background:#fef2f2 !important;color:#991b1b !important;border:1px solid #fecaca !important}
+      .sl-list-badge.sl-loading{background:#f4f4f6 !important;color:#52525b !important;border:1px solid #e4e4e7 !important}
+      .sl-list-badge.sl-preview{border-style:dashed !important;opacity:.92 !important}
       .sl-list-badge .sl-ico{
         width:16px !important;height:16px !important;border-radius:999px !important;
         display:inline-grid !important;place-items:center !important;flex:none !important;
@@ -160,11 +162,14 @@
       .sl-list-badge.good .sl-ico{background:#10b981 !important;color:#fff !important}
       .sl-list-badge.warn .sl-ico{background:#f59e0b !important;color:#fff !important}
       .sl-list-badge.bad .sl-ico{background:#ef4444 !important;color:#fff !important}
+      .sl-list-badge.sl-loading .sl-ico{background:#a1a1aa !important;color:#fff !important}
       .sl-list-badge .sl-ico svg{width:10px !important;height:10px !important;stroke:currentColor !important;fill:none !important;stroke-width:3.2 !important;stroke-linecap:round !important;stroke-linejoin:round !important}
       .sl-list-badge .sl-pct{font-weight:800 !important;font-variant-numeric:tabular-nums !important;font-size:12px !important}
       .sl-list-badge .sl-sep{opacity:.35 !important;font-weight:400 !important}
       .sl-list-badge .sl-v{font-weight:600 !important;opacity:.92 !important}
       .sl-list-badge .sl-bdot{width:5px !important;height:5px !important;border-radius:99px !important;background:currentColor !important;display:inline-block !important;opacity:.75 !important}
+      .sl-list-badge .sl-spin{width:10px !important;height:10px !important;border:1.8px solid currentColor !important;border-right-color:transparent !important;border-radius:999px !important;display:inline-block !important;animation:sl-sp .7s linear infinite !important}
+      @keyframes sl-sp{to{transform:rotate(360deg)}}
     `;
     (document.head || document.documentElement).appendChild(st);
   }
@@ -334,31 +339,45 @@
     return { titleEl, title, company, experience, skills, snippet, url };
   }
 
+  const cardTargets = new Map(); // id -> { el, titleEl, info, res }
+
   function renderBadge(cardEl, titleEl, res, info) {
     const host = titleEl.tagName === 'A' ? titleEl : (titleEl.querySelector('a') || titleEl);
     // Remove only a badge immediately following this title host (so sibling cards in shared containers don't wipe each other).
     if (host.nextElementSibling?.classList?.contains('sl-list-badge')) host.nextElementSibling.remove();
-    const tone = res.score >= 75 ? 'good' : res.score >= 55 ? 'warn' : 'bad';
+    const isSparseLoading = !!(res.enriching && res.basis !== 'full' && !res.matched?.length && !res.missing?.length);
+    const isPreview = res.basis !== 'full' && !isSparseLoading;
+    const tone = isSparseLoading ? 'sl-loading' : (res.score >= 75 ? 'good' : res.score >= 55 ? 'warn' : 'bad');
     const hostDisp = getComputedStyle(host).display;
     const isBlock = hostDisp === 'block' || hostDisp === 'flex' || portal.name === 'naukri';
 
     const badge = document.createElement('span');
-    badge.className = `sl-list-badge ${tone} ${isBlock ? 'sl-block-row' : 'sl-inline'}`;
+    badge.className = `sl-list-badge ${tone}${isPreview ? ' sl-preview' : ''} ${isBlock ? 'sl-block-row' : 'sl-inline'}`;
     badge.setAttribute('data-sl-badge', '1');
     badge.setAttribute('role', 'button');
     badge.setAttribute('tabindex', '0');
-    const shortVerdict = res.score >= 80 ? 'Strong match' : res.score >= 65 ? 'Good match' : res.score >= 50 ? 'Fair match' : 'Low match';
-    const ico = '<span class="sl-ico"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>';
-    const subTag = res.bestResume
-      ? `<span class="sl-sep">·</span><span class="sl-v">${esc(res.bestResume.slice(0, 18))}</span>`
-      : (isBlock && res.matched?.length ? `<span class="sl-sep">·</span><span class="sl-v">${esc(res.matched.slice(0, 2).join(', '))}</span>` : '');
-    badge.innerHTML = `${ico}<span class="sl-pct">${res.score}%</span><span class="sl-v">${shortVerdict}</span>${subTag}${res.basis === 'full' ? '<span class="sl-bdot" title="Full JD score"></span>' : ''}`;
 
-    const tipParts = [`Shortlist: ${res.score}% ${res.verdict} — click to view card`];
-    if (res.bestResume) tipParts.push(`Best resume: ${res.bestResume}`);
-    if (res.matched?.length) tipParts.push(`Matched: ${res.matched.join(', ')}`);
-    if (res.missing?.length) tipParts.push(`Missing: ${res.missing.join(', ')}`);
-    badge.title = tipParts.join(' · ');
+    if (isSparseLoading) {
+      badge.innerHTML = `<span class="sl-ico"><span class="sl-spin"></span></span><span class="sl-v">Scoring…</span>`;
+      badge.title = 'Shortlist: reading full job description in the background…';
+    } else {
+      const shortVerdict = res.score >= 80 ? 'Strong match' : res.score >= 65 ? 'Good match' : res.score >= 50 ? 'Fair match' : 'Low match';
+      const ico = '<span class="sl-ico"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>';
+      const subTag = res.bestResume
+        ? `<span class="sl-sep">·</span><span class="sl-v">${esc(res.bestResume.slice(0, 18))}</span>`
+        : (isBlock && res.matched?.length ? `<span class="sl-sep">·</span><span class="sl-v">${esc(res.matched.slice(0, 2).join(', '))}</span>` : '');
+      const statusSuffix = res.enriching
+        ? '<span class="sl-spin" title="Reading full JD…"></span>'
+        : (res.basis === 'full' ? '<span class="sl-bdot" title="Full JD score"></span>' : '');
+      const pctPrefix = isPreview ? '~' : '';
+      badge.innerHTML = `${ico}<span class="sl-pct">${pctPrefix}${res.score}%</span><span class="sl-v">${shortVerdict}</span>${subTag}${statusSuffix}`;
+
+      const tipParts = [`Shortlist: ${pctPrefix}${res.score}% ${res.verdict}${res.basis === 'full' ? ' (Full JD)' : ' (Preview)'} — click to view card`];
+      if (res.bestResume) tipParts.push(`Best resume: ${res.bestResume}`);
+      if (res.matched?.length) tipParts.push(`Matched: ${res.matched.join(', ')}`);
+      if (res.missing?.length) tipParts.push(`Missing: ${res.missing.join(', ')}`);
+      badge.title = tipParts.join(' · ');
+    }
 
     badge.addEventListener('click', e => {
       e.preventDefault();
@@ -414,8 +433,8 @@
     const pairs = collectCardPairs();
     if (!pairs.length) return;
 
-    const pending = [];
-    const byId = new Map();
+    const vh = window.innerHeight || 900;
+    const candidates = [];
     for (const { el, titleEl: forcedTitle } of pairs) {
       const rect = el.getBoundingClientRect();
       if (rect.width < 120 || rect.height < 36) continue;
@@ -424,9 +443,22 @@
       const host = info.titleEl.tagName === 'A' ? info.titleEl : (info.titleEl.querySelector('a') || info.titleEl);
       const sig = `${resumeRev}|${hash(info.title + '|' + info.company + '|' + info.skills.join(','))}`;
       if (host.getAttribute('data-sl-card-sig') === sig && host.nextElementSibling?.classList?.contains('sl-list-badge')) continue;
+      const inView = rect.bottom >= -200 && rect.top <= vh + 500;
+      const dist = inView ? Math.abs(rect.top) : 10000 + Math.abs(rect.top);
+      candidates.push({ el, host, info, sig, dist });
+    }
+    if (!candidates.length) return;
+    // Prioritize visible & near-viewport cards so background JD fetches score what the user is looking at first.
+    candidates.sort((a, b) => a.dist - b.dist);
+
+    const pending = [];
+    const byId = new Map();
+    for (const { el, host, info, sig } of candidates) {
       const id = `c_${++cardSeq}`;
       host.setAttribute('data-sl-card-sig', sig);
-      byId.set(id, { el, titleEl: info.titleEl, info });
+      const target = { el, titleEl: info.titleEl, info, res: null };
+      byId.set(id, target);
+      cardTargets.set(id, target);
       pending.push({
         id,
         title: info.title,
@@ -437,13 +469,17 @@
         url: info.url,
       });
     }
-    if (!pending.length) return;
+    if (cardTargets.size > 200) {
+      const drop = [...cardTargets.keys()].slice(0, cardTargets.size - 120);
+      drop.forEach(k => cardTargets.delete(k));
+    }
 
-    const r = await send({ type: 'score-cards', cards: pending });
+    const r = await send({ type: 'score-cards', cards: pending, enrich: true });
     if (!r || !r.ok || !r.results) return;
     for (const [id, scoreRes] of Object.entries(r.results)) {
       const target = byId.get(id);
       if (!target || !target.el.isConnected) continue;
+      target.res = scoreRes;
       const key = target.info.url || id;
       scoredCards.set(key, {
         url: target.info.url || '',
@@ -460,7 +496,8 @@
 
   chrome.storage.local.get(['settings', 'applyQueue'], ({ settings, applyQueue }) => {
     syncQueuedUrls(applyQueue);
-    enabled = settings?.listBadges !== false;
+    const muted = Array.isArray(settings?.mutedHosts) && settings.mutedHosts.includes(location.hostname.toLowerCase());
+    enabled = settings?.listBadges !== false && !muted;
     if (enabled) schedule(700);
   });
 
@@ -478,7 +515,9 @@
     if (area !== 'local' || !alive) return;
     if (ch.applyQueue) syncQueuedUrls(ch.applyQueue.newValue);
     if (ch.settings) {
-      const next = ch.settings.newValue?.listBadges !== false;
+      const s = ch.settings.newValue || {};
+      const muted = Array.isArray(s.mutedHosts) && s.mutedHosts.includes(location.hostname.toLowerCase());
+      const next = s.listBadges !== false && !muted;
       if (next !== enabled) {
         enabled = next;
         if (!enabled) clearBadges();
@@ -492,6 +531,30 @@
   });
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (msg?.type === 'card-score-update' && msg.id && msg.result) {
+      const target = cardTargets.get(msg.id);
+      if (target && target.el.isConnected) {
+        target.res = msg.result;
+        const key = target.info.url || msg.id;
+        scoredCards.set(key, {
+          url: target.info.url || '',
+          title: target.info.title || '',
+          company: target.info.company || '',
+          score: msg.result.score,
+          bestResume: msg.result.bestResume || '',
+        });
+        renderBadge(target.el, target.titleEl, msg.result, target.info);
+      }
+      return;
+    }
+    if (msg?.type === 'card-score-done' && msg.id) {
+      const target = cardTargets.get(msg.id);
+      if (target && target.el.isConnected && target.res?.enriching) {
+        target.res = { ...target.res, enriching: false };
+        renderBadge(target.el, target.titleEl, target.res, target.info);
+      }
+      return;
+    }
     if (msg?.type === 'get-scored-cards') {
       const minScore = msg.minScore != null && Number.isFinite(Number(msg.minScore)) ? Number(msg.minScore) : 75;
       const cards = [...scoredCards.values()]

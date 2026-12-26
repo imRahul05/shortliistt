@@ -134,7 +134,8 @@
     .jr-bar{height:4px;border-radius:99px;background:var(--soft);overflow:hidden;margin-bottom:8px}
     .jr-bar i{display:block;height:100%;border-radius:99px;background:#10b981;transition:width .45s cubic-bezier(.22,1,.36,1)}
     .jr-list{border-left:2px solid #10b981;margin:6px 0 8px 6px;padding-left:10px;display:flex;flex-direction:column;gap:3px;font-size:11.5px}
-    .jr-item{display:flex;align-items:center;justify-content:space-between;gap:6px;color:var(--fg)}
+    .jr-item{display:flex;align-items:center;justify-content:space-between;gap:6px;color:var(--fg);cursor:pointer;padding:2px 4px;margin:0 -4px;border-radius:5px;transition:background .12s}
+    .jr-item:hover{background:var(--soft)}
     .jr-item.pend{color:var(--mut)}
     .jr-item .ok{color:#10b981;font-weight:700}
     .btn.em{background:#10b981;color:#052e16;font-weight:700;box-shadow:0 2px 10px rgba(16,185,129,.28)}
@@ -464,6 +465,29 @@
       confirmNote = ''; render(state, lastJob); renderConfirm();
     }
     if (a === 'fill') runAutofill();
+    if (a === 'undo-fill') {
+      const res = await send({ type: 'undo-autofill' });
+      formFilledFields = null;
+      formNote = res?.restored ? `↩ Restored ${res.restored} field${res.restored === 1 ? '' : 's'} to previous values.` : 'Nothing to undo.';
+      renderForm();
+      scheduleForm(400);
+    }
+    if (a === 'scroll-field') {
+      const fid = el.dataset.fid;
+      const frameId = Number(el.dataset.frame || 0);
+      if (fid) send({ type: 'scroll-to-field', id: fid, frameId });
+    }
+    if (a === 'mute-host') {
+      const h = location.hostname.toLowerCase();
+      chrome.storage.local.get('settings', ({ settings: s }) => {
+        const cur = Array.isArray(s?.mutedHosts) ? s.mutedHosts : [];
+        if (!cur.includes(h)) {
+          chrome.storage.local.set({ settings: { ...(s || {}), mutedHosts: [...cur, h] } });
+        }
+      });
+      dismissed.add(location.href);
+      hide();
+    }
     if (a === 'tailor-fill') runTailorAndFill(false);
     if (a === 'tailor-swap') runTailorAndFill(true);
     if (a === 'dismiss-tailor') { dismissTailorSwap = true; renderForm(); }
@@ -478,7 +502,7 @@
       const act = form?.actions?.find(x => x.key === el.dataset.key);
       if (!act) return;
       preferScore = false;
-      try { sessionStorage.setItem('shortlist-auto-flow', JSON.stringify({ host: location.hostname, at: Date.now() })); } catch {}
+      try { sessionStorage.setItem('shortlist-auto-flow', JSON.stringify({ host: location.hostname, fromUrl: location.href, fromSig: formSig, at: Date.now() })); } catch {}
       formNote = `Clicked “${esc(act.label)}” — watching for next step…`;
       renderForm();
       await send({ type: 'page-action', key: act.key, frameId: act.frameId, label: act.label });
@@ -587,7 +611,7 @@
       <div class="jr-list">${allFields.slice(0, 7).map(f => {
         const ok = isFieldDone(f);
         const tag = ok ? '<span class="ok">✓</span>' : f.status === 'missing' ? '<span style="color:var(--warn);font-size:10.5px;font-weight:600">Manual</span>' : '<span style="color:var(--mut);font-size:10.5px">Auto</span>';
-        return `<div class="jr-item ${ok ? '' : 'pend'}" title="${esc(f.label)}"><span>${esc(shortLbl(f.label))}</span>${tag}</div>`;
+        return `<div class="jr-item ${ok ? '' : 'pend'}" data-a="scroll-field" data-fid="${esc(f.id || '')}" data-frame="${f.frameId ?? 0}" title="Click to jump to ${esc(f.label)}"><span>${esc(shortLbl(f.label))}</span>${tag}</div>`;
       }).join('')}</div>` : '';
 
     const sub = offerSignup
@@ -614,7 +638,7 @@
       scorePill = `<button class="head-pill" data-a="show-score" style="color:${fg};background:${bg}" title="View job match score & AI insights">${state.score}% match</button>`;
     }
     setHtml(W, `<div class="card">
-      <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span>${scorePill}<button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide on this page">${ICON.x}</button></div>
+      <div class="head"><span class="mark">${ICON.mark}</span><span class="brand">Shortlist</span>${scorePill}<button class="ib" data-a="mute-host" title="Pause Shortlist on ${esc(location.hostname)}">⏸</button><button class="ib" data-a="min" title="Minimize">${ICON.min}</button><button class="ib" data-a="x" title="Hide on this page">${ICON.x}</button></div>
       <div class="body">
         <div class="job">${esc(heading)}</div>
         <div class="sub">${esc(form.host)}</div>
@@ -678,6 +702,7 @@
     if (r.attached) bits.push(r.tailoredAttached ? `attached ${r.resumeName}` : 'resume attached');
     if (r.photo) bits.push('photo attached');
     formNote = prefixHtml + esc(bits.length ? bits.join(' · ') : 'Nothing to fill — fields already have values') + '.';
+    if (r.canUndo) formNote += ' <button class="lnk" data-a="undo-fill">Undo</button>';
     if (r.noEmail) formNote += ' Add your email in Shortlist → Profile.';
     if (r.terms) formNote += ' <b>Tick the terms checkbox yourself.</b>';
     renderForm();
@@ -711,9 +736,10 @@
     if (/\b(full name|your name|first name|candidate name)\b/i.test(labelText) && /\b(e-?mail|phone|mobile|contact number)\b/i.test(labelText)) signals++;
     return signals;
   }
+  const isHostMuted = () => Array.isArray(settings.mutedHosts) && settings.mutedHosts.includes(location.hostname.toLowerCase());
   async function runForm(force = false) {
     if (!alive) return;
-    if (!force && !settings.widget) return;
+    if (!force && (!settings.widget || isHostMuted())) return;
     const multiForm = isMultiPurposeForm();
     if (!force && NON_JOB_HOST.test(location.hostname) && !multiForm) { if (form) { form = null; hide(); } return; }
     if (!force && multiForm && hiringSignalCount() < 4) { if (form) { form = null; formSig = ''; hide(); } return; }
@@ -774,7 +800,8 @@
     if (hasReadyFields) {
       try {
         const flow = JSON.parse(sessionStorage.getItem('shortlist-auto-flow') || 'null');
-        if (flow && flow.host === location.hostname && Date.now() - flow.at < 30000) {
+        const stepped = flow && (flow.fromUrl !== location.href || (flow.fromSig && flow.fromSig !== sig));
+        if (flow && stepped && flow.host === location.hostname && Date.now() - flow.at < 15000) {
           sessionStorage.removeItem('shortlist-auto-flow');
           runAutofill();
         }

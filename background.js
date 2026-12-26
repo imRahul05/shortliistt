@@ -7,7 +7,8 @@ import { aiAvailability, aiCoverLetter, aiShortAnswer, ask, downloadModel, getAc
 import { sanitizeCompany } from './lib/ai-guide.js';
 import { toPlainText } from './lib/text.js';
 import { recordCorrection, learnedForInjection } from './lib/field-memory.js';
-import { scanForm, autofillPage, clickAction, scrollToField, fillCoverLetter, generatePassword, executeVisualAction } from './lib/autofill.js';
+import { scanForm, autofillPage, clickAction, scrollToField, fillCoverLetter, generatePassword, executeVisualAction, undoAutofill } from './lib/autofill.js';
+import { fetchFullJD, getCachedJD, putCachedJD, normJobUrl } from './lib/bg-fetch.js';
 import { buildCandidateKnowledge, answerScreeningQuestion, shouldAskAI } from './lib/screening.js';
 import { upsertApp, getApps, appKey, dueFollowUps, daysAgo } from './lib/tracker.js';
 import { enqueueJobs, updateQueueItem, removeQueueItem, nextQueuedItem, queueStats, isScheduleDue, localDayKey, DEFAULT_SCHEDULE } from './lib/queue.js';
@@ -555,8 +556,9 @@ async function autofillTab(tabId, opts = {}) {
     attached: a.attached + (r.result?.attached || 0),
     passwordFilled: a.passwordFilled + (r.result?.passwordFilled || 0),
     terms: a.terms + (r.result?.terms || 0),
+    canUndo: a.canUndo || !!r.result?.canUndo,
     fields: a.fields.concat((r.result?.fields || []).map(f => ({ ...f, frameId: r.frameId }))),
-  }), { filled: 0, attached: 0, passwordFilled: 0, terms: 0, fields: [] });
+  }), { filled: 0, attached: 0, passwordFilled: 0, terms: 0, canUndo: false, fields: [] });
   const steps = await getTabSteps(tabId);
   return { ...t, aiMapped, steps, stepName: scan.stepName, tailoredAttached: !!(t.attached && resolved.tailored), resumeName: resolved.name, kind: scan.kind, host: scan.host, generated, usedSaved: scan.kind === 'signin' && !!password, noEmail: !profile.email, actions: scan.actions };
 }
@@ -1353,36 +1355,95 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     return true;
   }
 
+  if (msg?.type === 'undo-autofill' && formTab != null) {
+    chrome.scripting.executeScript({ target: { tabId: formTab, allFrames: true }, func: undoAutofill })
+      .then(res => {
+        const restored = res.reduce((a, r) => a + (r.result?.restored || 0), 0);
+        reply({ ok: true, restored });
+      }, e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+
   if (msg?.type === 'score-cards' && Array.isArray(msg.cards)) {
     (async () => {
       const { resume, resumes = [], profile = {}, profileData = {}, history = [] } = await chrome.storage.local.get(['resume', 'resumes', 'profile', 'profileData', 'history']);
       const pool = allResumes(resume, resumes);
       if (!pool.length) return reply({ ok: false, noResume: true });
-      const normUrl = u => { try { const x = new URL(u); return x.origin + x.pathname.replace(/\/$/, ''); } catch { return ''; } };
       const histByUrl = new Map();
       for (const h of history) {
-        if (h?.url && typeof h.score === 'number') histByUrl.set(normUrl(h.url), h);
+        if (h?.url && typeof h.score === 'number') histByUrl.set(normJobUrl(h.url), h);
       }
+      const scoreFullJob = fullJob => {
+        const picked = pickBestResume(fullJob, resume, resumes, profile, profileData, false);
+        if (!picked) return null;
+        const m = picked.result;
+        return {
+          score: m.score,
+          verdict: m.verdict,
+          matched: m.skills.filter(s => s.status === 'matched' || s.status === 'implied').slice(0, 6).map(s => s.name),
+          missing: m.skills.filter(s => s.status === 'missing' && !s.generic && s.importance !== 'nice').slice(0, 6).map(s => s.name),
+          basis: 'full',
+          bestResume: pool.length > 1 ? picked.best.label : '',
+          ranked: pool.length > 1 ? picked.ranked.slice(0, 3) : [],
+        };
+      };
+
       const results = {};
+      const toEnrich = [];
       for (const c of msg.cards.slice(0, 50)) {
         if (!c?.id || !c.title) continue;
-        const cached = c.url ? histByUrl.get(normUrl(c.url)) : null;
-        if (cached) {
-          const s = cached.score;
+        const canon = c.url ? normJobUrl(c.url) : '';
+        // 1) Fast path: 48h full-JD cache (0ms, exact skills & match!)
+        const cachedJd = canon ? await getCachedJD(canon) : null;
+        if (cachedJd) {
+          const fullRes = scoreFullJob({ title: cachedJd.title || c.title, company: cachedJd.company || c.company, description: cachedJd.description });
+          if (fullRes) { results[c.id] = fullRes; continue; }
+        }
+        // 2) History fallback if user previously visited
+        const cachedHist = canon ? histByUrl.get(canon) : null;
+        if (cachedHist) {
+          const s = cachedHist.score;
           const verdict = s >= 80 ? 'Strong match' : s >= 65 ? 'Good match' : s >= 50 ? 'Fair match' : s >= 35 ? 'Weak match' : 'Poor match';
-          results[c.id] = { score: s, verdict, matched: [], missing: [], basis: 'full', bestResume: cached.resumeLabel || '' };
-        } else {
-          const picked = pickBestResume(c, resume, resumes, profile, profileData, true);
-          if (picked) {
-            results[c.id] = {
-              ...picked.result,
-              bestResume: pool.length > 1 ? picked.best.label : '',
-              ranked: pool.length > 1 ? picked.ranked.slice(0, 3) : [],
-            };
-          }
+          results[c.id] = { score: s, verdict, matched: [], missing: [], basis: 'full', bestResume: cachedHist.resumeLabel || '' };
+          continue;
+        }
+        // 3) Instant preview + enqueue silent background full-JD fetch
+        const picked = pickBestResume(c, resume, resumes, profile, profileData, true);
+        if (picked) {
+          const canFetch = !!(msg.enrich !== false && canon && /^https?:\/\//i.test(canon));
+          results[c.id] = {
+            ...picked.result,
+            enriching: canFetch,
+            bestResume: pool.length > 1 ? picked.best.label : '',
+            ranked: pool.length > 1 ? picked.ranked.slice(0, 3) : [],
+          };
+          if (canFetch) toEnrich.push({ card: c, canon });
         }
       }
       reply({ ok: true, results });
+
+      // Stream full-JD scores back to the tab as each background fetch resolves (max 20 per batch, paced per host).
+      if (tabId != null && toEnrich.length) {
+        const batch = toEnrich.slice(0, 20);
+        for (const { card, canon } of batch) {
+          fetchFullJD(canon, { title: card.title, company: card.company })
+            .then(fullJob => {
+              if (!fullJob?.description) {
+                chrome.tabs.sendMessage(tabId, { type: 'card-score-done', id: card.id, url: card.url }, { frameId: 0 }).catch(() => {});
+                return;
+              }
+              const fullRes = scoreFullJob({
+                title: fullJob.title || card.title,
+                company: fullJob.company || card.company,
+                description: fullJob.description,
+              });
+              if (fullRes) {
+                chrome.tabs.sendMessage(tabId, { type: 'card-score-update', id: card.id, url: card.url, result: fullRes }, { frameId: 0 }).catch(() => {});
+              }
+            })
+            .catch(() => {});
+        }
+      }
     })().catch(e => reply({ ok: false, error: String(e) }));
     return true;
   }
@@ -1398,6 +1459,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 
       // Optional AI refinement of weak title / company / location (any site; grounded in the page text).
       if (settings?.useAI !== false) job = await refineJob(job);
+      if (job?.url && job?.description && job.description.length >= 150) {
+        putCachedJD(job.url, job).catch(() => {});
+      }
 
       // Let an open side panel pick up the job instantly (SPA navigations like LinkedIn).
       chrome.runtime.sendMessage({ type: 'job-detected', tabId, job }).catch(() => {});
