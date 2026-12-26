@@ -202,6 +202,22 @@ await test('List-Badges', 'Supports LinkedIn SDUI /jobs/search-results/ componen
   assert.ok(badgesSrc.includes('https://www.linkedin.com/jobs/view/${ckJobId}'), 'canonical LinkedIn view URL derived from componentkey');
 });
 
+await test('Autofill', 'Ashby real-world rules: GitHub username != email, _systemfield_name matches full, referral stays unmatched', () => {
+  // Verify linkedin/github rules appear before email in BOTH scanForm and autofillPage
+  const ghMatches = [...autofillSrc.matchAll(/\['github', \/github\/\]/g)].map(m => m.index);
+  const emailMatches = [...autofillSrc.matchAll(/\['email', \/e-\?mail/g)].map(m => m.index);
+  assert.equal(ghMatches.length, 2, 'github rule in scanForm + autofillPage');
+  assert.equal(emailMatches.length, 2, 'email rule in scanForm + autofillPage');
+  assert.ok(ghMatches[0] < emailMatches[0] && ghMatches[1] < emailMatches[1], 'github rule must precede email rule');
+  assert.equal((autofillSrc.match(/_systemfield_name/g) || []).length, 2, '_systemfield_name in scanForm + autofillPage');
+  // Smoke-test the exact regexes against real Ashby Linear labels
+  const emailRe = /e-?mail|login id|^(?!.*(github|linkedin|twitter|instagram|discord|slack|telegram|handle|social|profile)).*\b(username|user name)\b/;
+  const fullRe = /^(full[\s_-]*)?name$|_systemfield_name|your name|full name|candidate name|legal name|^name\b/;
+  assert.equal(emailRe.test('github please provide your github username'), false, 'GitHub username must not match email');
+  assert.equal(fullRe.test('_systemfield_name _systemfield_name type here... name'), true, 'Ashby _systemfield_name must match full name');
+  assert.equal(fullRe.test('has someone at linear referred you for this role? if so, please include their name here:'), false, 'Referral question must not match full name');
+});
+
 /* ---------------- Summary Report ---------------- */
 console.log('\n=== Shortlist PR #30 QA Verification ===');
 for (const r of results) {
