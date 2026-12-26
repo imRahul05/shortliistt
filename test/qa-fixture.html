@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Shortlist QA Fixture — Application Form & Scoping Test Bench</title>
+  <style>
+    body { font: 14px/1.5 system-ui, -apple-system, sans-serif; margin: 0; background: #f6f7f9; color: #111827; }
+    header, footer { background: #111827; color: #fff; padding: 12px 20px; display: flex; gap: 12px; align-items: center; }
+    header input, footer input { padding: 6px 10px; border-radius: 6px; border: 1px solid #374151; background: #1f2937; color: #fff; }
+    main { max-width: 780px; margin: 24px auto; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 24px; }
+    section { margin-bottom: 22px; padding-bottom: 16px; border-bottom: 1px solid #f0f1f4; }
+    .field { margin-bottom: 14px; }
+    .field label { display: block; font-weight: 600; margin-bottom: 4px; }
+    .field input[type="text"], .field input[type="email"], .field input[type="tel"], .field select, .field textarea {
+      width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font: inherit;
+    }
+    fieldset { border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; }
+    fieldset legend { font-weight: 600; padding: 0 6px; }
+    fieldset label { display: inline-flex; align-items: center; gap: 6px; margin-right: 16px; font-weight: 400; cursor: pointer; }
+    .combobox { position: relative; }
+    .listbox { position: absolute; left: 0; right: 0; top: 100%; background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.12); list-style: none; margin: 4px 0 0; padding: 4px; display: none; z-index: 20; }
+    .listbox.open { display: block; }
+    .listbox [role="option"] { padding: 7px 10px; border-radius: 6px; cursor: pointer; }
+    .listbox [role="option"]:hover { background: #eff6ff; }
+    .toolbar { position: sticky; top: 0; z-index: 50; background: #ecfdf5; border-bottom: 1px solid #a7f3d0; padding: 10px 20px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .btn { padding: 7px 12px; border-radius: 8px; border: 1px solid #059669; background: #10b981; color: #fff; font-weight: 600; cursor: pointer; }
+    .btn.ghost { background: #fff; color: #065f46; }
+    #qa-out { font-family: ui-monospace, monospace; font-size: 12px; white-space: pre-wrap; background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; margin-top: 12px; display: none; }
+    .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; place-items: center; z-index: 100; }
+    .modal-bg.open { display: grid; }
+    .modal { background: #fff; width: 440px; max-width: 92vw; border-radius: 12px; padding: 20px; }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <strong>Shortlist Live Chrome QA Bench</strong>
+    <button class="btn" id="btn-check">Verify Autofill Assertions</button>
+    <button class="btn ghost" id="btn-modal">Open Easy Apply Modal</button>
+    <button class="btn ghost" id="btn-reset">Reset Form</button>
+    <span style="font-size:12px;color:#065f46">1) Click Shortlist Autofill → 2) Click "Verify Autofill Assertions" → 3) Test Undo!</span>
+  </div>
+
+  <!-- Non-application header search bar: Shortlist MUST NEVER fill these -->
+  <header>
+    <strong>Acme Careers</strong>
+    <form role="search" style="display:flex;gap:8px;flex:1">
+      <input type="search" id="hdr-search" name="q" placeholder="Search jobs by title" />
+      <input type="text" id="hdr-loc" name="location" placeholder="Search location" />
+    </form>
+  </header>
+
+  <main>
+    <h1>Senior Software Engineer — Application</h1>
+    <div id="qa-out"></div>
+
+    <form id="application_form" action="/apply" method="post">
+      <section>
+        <h2>Personal Information</h2>
+        <div class="field">
+          <label for="first_name">First Name *</label>
+          <input id="first_name" name="first_name" type="text" required />
+        </div>
+        <div class="field">
+          <label for="last_name">Last Name *</label>
+          <input id="last_name" name="last_name" type="text" required />
+        </div>
+        <div class="field">
+          <label for="middle_name">Middle Name (should stay empty unless in Profile)</label>
+          <input id="middle_name" name="middle_name" type="text" />
+        </div>
+        <div class="field">
+          <label for="email">Email *</label>
+          <input id="email" name="email" type="email" required />
+        </div>
+        <div class="field">
+          <label for="phone">Phone Number</label>
+          <input id="phone" name="phone" type="tel" />
+        </div>
+        <div class="field">
+          <label for="resume">Resume / CV *</label>
+          <input id="resume" name="resume" type="file" accept=".pdf,.doc,.docx" />
+        </div>
+      </section>
+
+      <section>
+        <h2>Education &amp; Dropdowns</h2>
+        <div class="field">
+          <label for="degree">Highest Degree</label>
+          <select id="degree" name="degree">
+            <option value="">Select...</option>
+            <option value="bs">Bachelor's Degree</option>
+            <option value="ms">Master's Degree</option>
+            <option value="phd">Ph.D / Doctorate</option>
+          </select>
+        </div>
+        <div class="field combobox">
+          <label for="work_mode_cb">Preferred Work Mode (Custom ARIA Combobox)</label>
+          <input id="work_mode_cb" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="work_mode_list" placeholder="Select work mode..." />
+          <ul id="work_mode_list" class="listbox" role="listbox">
+            <li role="option" data-value="Remote">Remote</li>
+            <li role="option" data-value="Hybrid">Hybrid</li>
+            <li role="option" data-value="Onsite">Onsite</li>
+          </ul>
+        </div>
+      </section>
+
+      <section>
+        <h2>Screening Questions</h2>
+        <fieldset>
+          <legend>Are you legally authorized to work in the United States?</legend>
+          <label><input type="radio" name="work_auth" value="yes" /> Yes, I am authorized</label>
+          <label><input type="radio" name="work_auth" value="no" /> No</label>
+        </fieldset>
+        <fieldset>
+          <legend>Will you now or in the future require visa sponsorship?</legend>
+          <label><input type="radio" name="visa_sponsorship" value="yes" /> Yes</label>
+          <label><input type="radio" name="visa_sponsorship" value="no" /> No, I do not require sponsorship</label>
+        </fieldset>
+        <div class="field">
+          <label for="why_role">Why are you interested in this role?</label>
+          <textarea id="why_role" name="why_role" rows="4" maxlength="300" placeholder="Share a brief answer (max 300 chars)"></textarea>
+        </div>
+        <div class="field">
+          <label style="font-weight:400;display:flex;gap:8px;align-items:center">
+            <input type="checkbox" id="terms" name="terms" />
+            I agree to the Privacy Policy and Terms of Service (Shortlist MUST NEVER auto-tick)
+          </label>
+        </div>
+      </section>
+
+      <button type="submit" class="btn">Submit Application</button>
+    </form>
+  </main>
+
+  <!-- Non-application footer newsletter: Shortlist MUST NEVER fill this -->
+  <footer>
+    <span>Job Alerts:</span>
+    <input type="email" id="ftr-news" name="newsletter" placeholder="Subscribe to newsletter" />
+  </footer>
+
+  <!-- Modal Isolation Test -->
+  <div class="modal-bg" id="modal-bg">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="Easy Apply">
+      <h2 style="margin-top:0">Easy Apply Modal</h2>
+      <div class="field">
+        <label for="modal-email">Contact Email *</label>
+        <input id="modal-email" type="email" name="email" />
+      </div>
+      <div class="field">
+        <label for="modal-phone">Mobile Phone *</label>
+        <input id="modal-phone" type="tel" name="phone" />
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="btn ghost" id="btn-close-modal">Close</button>
+        <button type="button" class="btn">Next</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Custom ARIA combobox wiring (mimics React-Select mousedown commit)
+    const cb = document.getElementById('work_mode_cb');
+    const lb = document.getElementById('work_mode_list');
+    cb.addEventListener('click', () => { lb.classList.add('open'); cb.setAttribute('aria-expanded', 'true'); });
+    cb.addEventListener('keydown', e => { if (e.key === 'ArrowDown') { lb.classList.add('open'); cb.setAttribute('aria-expanded', 'true'); } if (e.key === 'Escape') lb.classList.remove('open'); });
+    lb.addEventListener('mousedown', e => {
+      const opt = e.target.closest('[role="option"]');
+      if (!opt) return;
+      cb.value = opt.textContent.trim();
+      lb.classList.remove('open');
+      cb.setAttribute('aria-expanded', 'false');
+    });
+
+    // Modal toggle
+    const mbg = document.getElementById('modal-bg');
+    document.getElementById('btn-modal').onclick = () => mbg.classList.add('open');
+    document.getElementById('btn-close-modal').onclick = () => mbg.classList.remove('open');
+    document.getElementById('btn-reset').onclick = () => {
+      document.getElementById('application_form').reset();
+      document.getElementById('hdr-search').value = '';
+      document.getElementById('hdr-loc').value = '';
+      document.getElementById('ftr-news').value = '';
+      document.getElementById('qa-out').style.display = 'none';
+    };
+
+    // Live page assertion runner for local agent / manual QA
+    document.getElementById('btn-check').onclick = () => {
+      const checks = [
+        ['Header search NOT filled', document.getElementById('hdr-search').value === ''],
+        ['Header location NOT filled', document.getElementById('hdr-loc').value === ''],
+        ['Footer newsletter NOT filled', document.getElementById('ftr-news').value === ''],
+        ['Terms checkbox NOT auto-ticked', !document.getElementById('terms').checked],
+        ['First Name filled', document.getElementById('first_name').value.trim().length > 0],
+        ['Email filled', document.getElementById('email').value.includes('@')],
+        ['Middle Name left empty (unless set)', document.getElementById('middle_name').value !== document.getElementById('first_name').value],
+      ];
+      const out = document.getElementById('qa-out');
+      out.style.display = 'block';
+      out.textContent = checks.map(([label, ok]) => `${ok ? 'PASS' : 'FAIL'}  ${label}`).join('\n');
+    };
+  </script>
+</body>
+</html>

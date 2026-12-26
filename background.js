@@ -131,7 +131,15 @@ chrome.storage.onChanged.addListener((ch, area) => {
 async function rememberTabJob(tabId, job) {
   if (tabId == null) return;
   const { tabJobs = {} } = await chrome.storage.session.get('tabJobs');
-  tabJobs[tabId] = { url: job.url, title: job.title, company: job.company, location: job.location || '', at: Date.now() };
+  tabJobs[tabId] = {
+    url: job.url,
+    title: job.title,
+    company: job.company,
+    location: job.location || '',
+    description: String(job.description || '').slice(0, 18000),
+    source: job.source || '',
+    at: Date.now(),
+  };
   await chrome.storage.session.set({ tabJobs });
 }
 async function tabJob(tabId) { const { tabJobs = {} } = await chrome.storage.session.get('tabJobs'); return tabJobs[tabId]; }
@@ -150,6 +158,17 @@ async function recordTabStep(tabId, label) {
     await chrome.storage.session.set({ tabSteps });
   }
 }
+chrome.tabs.onCreated.addListener(async tab => {
+  if (tab?.id == null || tab?.openerTabId == null) return;
+  try {
+    const { tabJobs = {} } = await chrome.storage.session.get('tabJobs');
+    const parent = tabJobs[tab.openerTabId];
+    if (parent && Date.now() - (parent.at || 0) < 30 * 60 * 1000) {
+      tabJobs[tab.id] = { ...parent, inheritedFrom: tab.openerTabId };
+      await chrome.storage.session.set({ tabJobs });
+    }
+  } catch {}
+});
 chrome.tabs.onRemoved.addListener(async id => {
   openPanelTabs.delete(id);
   const { tabJobs = {}, tabSteps = {} } = await chrome.storage.session.get(['tabJobs', 'tabSteps']);
