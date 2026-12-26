@@ -174,6 +174,7 @@
       .sl-list-badge.good{background:#ecfdf5 !important;color:#065f46 !important;border:1px solid #a7f3d0 !important}
       .sl-list-badge.warn{background:#fffbeb !important;color:#92400e !important;border:1px solid #fde68a !important}
       .sl-list-badge.bad{background:#fef2f2 !important;color:#991b1b !important;border:1px solid #fecaca !important}
+      .sl-list-badge.sl-info{background:#eff6ff !important;color:#1e40af !important;border:1px dashed #bfdbfe !important}
       .sl-list-badge.sl-loading{background:#f4f4f6 !important;color:#52525b !important;border:1px solid #e4e4e7 !important}
       .sl-list-badge.sl-preview{border-style:dashed !important;opacity:.92 !important}
       .sl-list-badge .sl-ico{
@@ -183,6 +184,7 @@
       .sl-list-badge.good .sl-ico{background:#10b981 !important;color:#fff !important}
       .sl-list-badge.warn .sl-ico{background:#f59e0b !important;color:#fff !important}
       .sl-list-badge.bad .sl-ico{background:#ef4444 !important;color:#fff !important}
+      .sl-list-badge.sl-info .sl-ico{background:#3b82f6 !important;color:#fff !important}
       .sl-list-badge.sl-loading .sl-ico{background:#a1a1aa !important;color:#fff !important}
       .sl-list-badge .sl-ico svg{width:10px !important;height:10px !important;stroke:currentColor !important;fill:none !important;stroke-width:3.2 !important;stroke-linecap:round !important;stroke-linejoin:round !important}
       .sl-list-badge .sl-pct{font-weight:800 !important;font-variant-numeric:tabular-nums !important;font-size:12px !important}
@@ -262,14 +264,16 @@
         <button class="x" data-p="x" title="Close">×</button>
       </div>
       <div class="body">
-        <div class="score"><span class="num">${res.score}<small>%</small></span><span class="verd" style="color:${fg};background:${bg}">${esc(res.verdict)}</span></div>
-        <div class="bar"><i style="width:${res.score}%;background:${fg}"></i></div>
+        ${res.basis === 'full'
+          ? `<div class="score"><span class="num">${res.score}<small>%</small></span><span class="verd" style="color:${fg};background:${bg}">${esc(res.verdict)}</span></div>
+             <div class="bar"><i style="width:${res.score}%;background:${fg}"></i></div>`
+          : `<div class="score"><span class="verd" style="color:#1e40af;background:#eff6ff">Open job for exact full-JD score</span></div><div style="height:8px"></div>`}
         <div class="job">${esc(info.title)}</div>
         <div class="sub">${esc([info.company, info.experience].filter(Boolean).join(' · '))}</div>
-        ${res.bestResume ? `<div class="lbl">Auto-matched resume</div><div class="tags"><span class="tag ok">📄 ${esc(res.bestResume)}</span>${(res.ranked || []).slice(1, 3).map(x => `<span class="tag" style="background:var(--soft);color:var(--mut)">${esc(x.label)} ${x.score}%</span>`).join('')}</div>` : ''}
+        ${res.bestResume && res.basis === 'full' ? `<div class="lbl">Auto-matched resume</div><div class="tags"><span class="tag ok">📄 ${esc(res.bestResume)}</span>${(res.ranked || []).slice(1, 3).map(x => `<span class="tag" style="background:var(--soft);color:var(--mut)">${esc(x.label)} ${x.score}%</span>`).join('')}</div>` : ''}
         ${res.matched?.length ? `<div class="lbl">Matched skills</div><div class="tags">${res.matched.map(m => `<span class="tag ok">✓ ${esc(m)}</span>`).join('')}</div>` : ''}
         ${res.missing?.length ? `<div class="lbl">Missing from resume</div><div class="tags">${res.missing.map(m => `<span class="tag no">${esc(m)}</span>`).join('')}</div>` : ''}
-        <div class="basis">${res.basis === 'full' ? 'Scored from full job description.' : 'Quick preview from listing — open job for full JD match & tailoring.'}</div>
+        <div class="basis">${res.basis === 'full' ? 'Scored from full job description.' : 'This portal restricts background JD fetches — open the job once to get & cache its exact score.'}</div>
         <div class="btns">
           <button class="btn" data-p="open-job">Open job →</button>
           <button class="btn ghost${isQueued ? ' queued' : ''}" data-p="queue">${isQueued ? '✓ Queued' : '+ Queue'}</button>
@@ -394,34 +398,42 @@
     const host = titleEl.tagName === 'A' ? titleEl : (titleEl.querySelector('a') || titleEl);
     // Remove only a badge immediately following this title host (so sibling cards in shared containers don't wipe each other).
     if (host.nextElementSibling?.classList?.contains('sl-list-badge')) host.nextElementSibling.remove();
-    const isSparseLoading = !!(res.enriching && res.basis !== 'full' && !res.matched?.length && !res.missing?.length);
-    const isPreview = res.basis !== 'full' && !isSparseLoading;
-    const tone = isSparseLoading ? 'sl-loading' : (res.score >= 75 ? 'good' : res.score >= 55 ? 'warn' : 'bad');
+    const isFull = res.basis === 'full';
+    const isLoading = !isFull && !!res.enriching;
+    const isPartial = !isFull && !isLoading;
+    const tone = isLoading ? 'sl-loading' : isPartial ? 'sl-info' : (res.score >= 75 ? 'good' : res.score >= 55 ? 'warn' : 'bad');
     const hostDisp = getComputedStyle(host).display;
     const isBlock = hostDisp === 'block' || hostDisp === 'flex' || portal.name === 'naukri';
 
     const badge = document.createElement('span');
-    badge.className = `sl-list-badge ${tone}${isPreview ? ' sl-preview' : ''} ${isBlock ? 'sl-block-row' : 'sl-inline'}`;
+    badge.className = `sl-list-badge ${tone} ${isBlock ? 'sl-block-row' : 'sl-inline'}`;
     badge.setAttribute('data-sl-badge', '1');
     badge.setAttribute('role', 'button');
     badge.setAttribute('tabindex', '0');
 
-    if (isSparseLoading) {
+    const ico = '<span class="sl-ico"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>';
+    if (isLoading) {
       badge.innerHTML = `<span class="sl-ico"><span class="sl-spin"></span></span><span class="sl-v">Scoring…</span>`;
       badge.title = 'Shortlist: reading full job description in the background…';
+    } else if (isPartial) {
+      // Never fake a % when the portal blocks background full-JD fetching (e.g. Naukri 406 reCAPTCHA).
+      const label = res.matched?.length
+        ? `${esc(res.matched.slice(0, 2).join(', '))} matched`
+        : (res.missing?.length ? `Missing ${esc(res.missing.slice(0, 2).join(', '))}` : 'Open for match score');
+      const suffix = res.matched?.length || res.missing?.length ? '<span class="sl-sep">·</span><span class="sl-v">Open for score</span>' : '';
+      badge.innerHTML = `${ico}<span class="sl-v">${label}</span>${suffix}`;
+      const tipParts = ['Shortlist: full JD unavailable in background — open job for exact score'];
+      if (res.matched?.length) tipParts.push(`Matched from listing: ${res.matched.join(', ')}`);
+      if (res.missing?.length) tipParts.push(`Missing from listing: ${res.missing.join(', ')}`);
+      badge.title = tipParts.join(' · ');
     } else {
       const shortVerdict = res.score >= 80 ? 'Strong match' : res.score >= 65 ? 'Good match' : res.score >= 50 ? 'Fair match' : 'Low match';
-      const ico = '<span class="sl-ico"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>';
       const subTag = res.bestResume
         ? `<span class="sl-sep">·</span><span class="sl-v">${esc(res.bestResume.slice(0, 18))}</span>`
         : (isBlock && res.matched?.length ? `<span class="sl-sep">·</span><span class="sl-v">${esc(res.matched.slice(0, 2).join(', '))}</span>` : '');
-      const statusSuffix = res.enriching
-        ? '<span class="sl-spin" title="Reading full JD…"></span>'
-        : (res.basis === 'full' ? '<span class="sl-bdot" title="Full JD score"></span>' : '');
-      const pctPrefix = isPreview ? '~' : '';
-      badge.innerHTML = `${ico}<span class="sl-pct">${pctPrefix}${res.score}%</span><span class="sl-v">${shortVerdict}</span>${subTag}${statusSuffix}`;
+      badge.innerHTML = `${ico}<span class="sl-pct">${res.score}%</span><span class="sl-v">${shortVerdict}</span>${subTag}<span class="sl-bdot" title="Full JD score"></span>`;
 
-      const tipParts = [`Shortlist: ${pctPrefix}${res.score}% ${res.verdict}${res.basis === 'full' ? ' (Full JD)' : ' (Preview)'} — click to view card`];
+      const tipParts = [`Shortlist: ${res.score}% ${res.verdict} (Full JD) — click to view card`];
       if (res.bestResume) tipParts.push(`Best resume: ${res.bestResume}`);
       if (res.matched?.length) tipParts.push(`Matched: ${res.matched.join(', ')}`);
       if (res.missing?.length) tipParts.push(`Missing: ${res.missing.join(', ')}`);

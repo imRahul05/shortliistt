@@ -268,6 +268,7 @@ await test('Hardening', 'Zero unguarded sessionStorage, no proofreader feature w
   assert.ok(bgFetchSrc.includes('const maxConc = isLi ? 1 :'), 'LinkedIn uses gentle maxConc=1 pacing');
   assert.ok(bgFetchSrc.includes('apiRes.status === 406'), 'Naukri 406 backoff prevents wasted requests');
   assert.ok(nkBridgeSrc.includes('shortlist-naukri-search') && badgesSrc.includes('naukriRichById'), 'Naukri passive search bridge wired to list-badges.js');
+  assert.ok(badgesSrc.includes('Open for score') && badgesSrc.includes('.sl-list-badge.sl-info'), 'Zero-mismatch honest skill pill when background full-JD fetch is blocked');
 });
 
 /* ---------------- Summary Report ---------------- */
