@@ -89,6 +89,18 @@
 
   const scoredCards = new Map();
   const queuedUrls = new Set();
+  const naukriRichById = new Map();
+  if (portal.name === 'naukri') {
+    window.addEventListener('message', e => {
+      if (e.source !== window || e.origin !== location.origin) return;
+      if (e.data?.type !== 'shortlist-naukri-search' || !Array.isArray(e.data.jobs)) return;
+      let added = 0;
+      for (const j of e.data.jobs) {
+        if (j?.id && !naukriRichById.has(j.id)) { naukriRichById.set(j.id, j); added++; }
+      }
+      if (added && alive && enabled) schedule(200);
+    });
+  }
   const DROP_PARAMS = new Set([
     'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
     'refid', 'trackingid', 'trk', 'ebp', 'ref', 'src', 'gh_src',
@@ -345,16 +357,33 @@
         break;
       }
     }
-    const experience = portal.experience ? clean(el.querySelector(portal.experience)?.textContent) : '';
-    const skills = portal.skills
+    let experience = portal.experience ? clean(el.querySelector(portal.experience)?.textContent) : '';
+    let skills = portal.skills
       ? [...el.querySelectorAll(portal.skills)].map(x => clean(x.textContent)).filter(t => t && t.length <= 36).slice(0, 14)
       : [];
     const snippetEl = portal.snippet ? el.querySelector(portal.snippet) : null;
-    const snippet = clean(snippetEl?.textContent || el.innerText || '').slice(0, 420);
+    let snippet = clean(snippetEl?.textContent || el.innerText || '').slice(0, 420);
     const linkEl = titleEl.closest('a') || el.querySelector('a[href]');
     let url = '';
     try { if (linkEl?.href) url = new URL(linkEl.href, location.href).href; } catch {}
     if (!url && ckJobId) url = `https://www.linkedin.com/jobs/view/${ckJobId}`;
+    if (portal.name === 'naukri' && url && naukriRichById.size) {
+      const nkId = (url.match(/(\d{10,14})(?:[/?#]|$)/) || [])[1];
+      const rich = nkId ? naukriRichById.get(nkId) : null;
+      if (rich) {
+        if (rich.experience && !experience) experience = rich.experience;
+        if (Array.isArray(rich.skills) && rich.skills.length) {
+          const seen = new Set(skills.map(s => s.toLowerCase()));
+          for (const sk of rich.skills) {
+            if (sk && sk.length <= 40 && !seen.has(sk.toLowerCase())) { seen.add(sk.toLowerCase()); skills.push(sk); }
+          }
+          skills = skills.slice(0, 20);
+        }
+        if (rich.description && rich.description.length > snippet.length) {
+          snippet = rich.description.slice(0, 1200);
+        }
+      }
+    }
 
     return { titleEl, title, company, experience, skills, snippet, url };
   }

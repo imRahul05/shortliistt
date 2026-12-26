@@ -1481,9 +1481,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       reply({ ok: true, results });
 
-      // Stream full-JD scores back to the tab as each background fetch resolves (max 20 per batch, paced per host).
+      // Stream full-JD scores back to the tab as each background fetch resolves (max 25 per batch, paced per host).
       if (tabId != null && toEnrich.length) {
-        const batch = toEnrich.slice(0, 20);
+        const batch = toEnrich.slice(0, 25);
         for (const { card, canon } of batch) {
           fetchFullJD(canon, { title: card.title, company: card.company })
             .then(fullJob => {

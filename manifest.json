@@ -53,6 +53,16 @@
   "content_scripts": [
     {
       "matches": [
+        "https://*.naukri.com/*"
+      ],
+      "js": [
+        "content/naukri-bridge.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
         "http://*/*",
         "https://*/*"
       ],

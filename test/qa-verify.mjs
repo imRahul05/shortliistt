@@ -263,6 +263,11 @@ await test('Hardening', 'Zero unguarded sessionStorage, no proofreader feature w
     { text: 'Software Engineer with 6 years JavaScript, SQL, TypeScript, React, Node.js', sections: [], profile: { yearsExperience: 6 } }
   );
   assert.ok(sparse.score <= 76, `Sparse 2-skill preview should be capped <= 76, got ${sparse.score}`);
+  const bgFetchSrc = readFileSync(new URL('../lib/bg-fetch.js', import.meta.url), 'utf8');
+  const nkBridgeSrc = readFileSync(new URL('../content/naukri-bridge.js', import.meta.url), 'utf8');
+  assert.ok(bgFetchSrc.includes('const maxConc = isLi ? 1 :'), 'LinkedIn uses gentle maxConc=1 pacing');
+  assert.ok(bgFetchSrc.includes('apiRes.status === 406'), 'Naukri 406 backoff prevents wasted requests');
+  assert.ok(nkBridgeSrc.includes('shortlist-naukri-search') && badgesSrc.includes('naukriRichById'), 'Naukri passive search bridge wired to list-badges.js');
 });
 
 /* ---------------- Summary Report ---------------- */
