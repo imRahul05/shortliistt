@@ -417,14 +417,21 @@
       badge.title = 'Shortlist: reading full job description in the background…';
     } else if (isPartial) {
       // Never fake a % when the portal blocks background full-JD fetching (e.g. Naukri 406 reCAPTCHA).
-      const label = res.matched?.length
-        ? `${esc(res.matched.slice(0, 2).join(', '))} matched`
-        : (res.missing?.length ? `Missing ${esc(res.missing.slice(0, 2).join(', '))}` : 'Open for match score');
-      const suffix = res.matched?.length || res.missing?.length ? '<span class="sl-sep">·</span><span class="sl-v">Open for score</span>' : '';
-      badge.innerHTML = `${ico}<span class="sl-v">${label}</span>${suffix}`;
+      // Show factual skill match count + matched/missing skills from the listing & search payload.
+      const mCnt = res.matched?.length || 0;
+      const missCnt = res.missing?.length || 0;
+      const totCnt = mCnt + missCnt;
+      const ratio = totCnt ? `${mCnt}/${totCnt} skills` : '';
+      const detail = mCnt
+        ? esc(res.matched.slice(0, 2).join(', '))
+        : (missCnt ? `Missing ${esc(res.missing.slice(0, 2).join(', '))}` : 'Open for match score');
+      const mainTxt = ratio ? `${ratio}<span class="sl-sep">·</span>${detail}` : detail;
+      const suffix = totCnt ? '<span class="sl-sep">·</span><span class="sl-v">Open for score</span>' : '';
+      badge.innerHTML = `${ico}<span class="sl-v">${mainTxt}</span>${suffix}`;
       const tipParts = ['Shortlist: full JD unavailable in background — open job for exact score'];
-      if (res.matched?.length) tipParts.push(`Matched from listing: ${res.matched.join(', ')}`);
-      if (res.missing?.length) tipParts.push(`Missing from listing: ${res.missing.join(', ')}`);
+      if (totCnt) tipParts.push(`Listing skills: ${mCnt}/${totCnt} matched`);
+      if (mCnt) tipParts.push(`Matched: ${res.matched.join(', ')}`);
+      if (missCnt) tipParts.push(`Missing: ${res.missing.join(', ')}`);
       badge.title = tipParts.join(' · ');
     } else {
       const shortVerdict = res.score >= 80 ? 'Strong match' : res.score >= 65 ? 'Good match' : res.score >= 50 ? 'Fair match' : 'Low match';
