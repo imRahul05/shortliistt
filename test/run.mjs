@@ -428,6 +428,58 @@ assert.ok(findCliches(tplSum).length === 0, `Template summary has clichés: ${tp
   assert.ok(Object.keys(big).length <= 400);
 }
 
+// Background full-JD fetcher (lib/bg-fetch.js) & upgraded autofill invariants
+{
+  const { normJobUrl, extractJobFromHtml, fetchFullJD } = await import('../lib/bg-fetch.js');
+  const { undoAutofill } = await import('../lib/autofill.js');
+  assert.equal(typeof undoAutofill, 'function', 'undoAutofill exported');
+
+  // Canonical URL normalization
+  assert.equal(normJobUrl('https://www.linkedin.com/jobs/search/?currentJobId=4119480297&trk=abc'), 'https://www.linkedin.com/jobs/view/4119480297');
+  assert.equal(normJobUrl('https://www.linkedin.com/jobs/view/4119480297/?refId=xyz&utm_source=li'), 'https://www.linkedin.com/jobs/view/4119480297');
+  assert.equal(normJobUrl('https://www.indeed.com/jobs?q=java&vjk=abc123def'), 'https://www.indeed.com/viewjob?jk=abc123def');
+  assert.equal(normJobUrl('https://boards.greenhouse.io/stripe/jobs/999/?gh_src=abc&utm_medium=social'), 'https://boards.greenhouse.io/stripe/jobs/999');
+
+  // JSON-LD extraction
+  const ldHtml = `<html><head><script type="application/ld+json">${JSON.stringify({
+    '@type': 'JobPosting',
+    title: 'Staff Backend Engineer',
+    hiringOrganization: { name: 'Stripe' },
+    description: '<p>Build distributed payment systems in Java, Go, and Kubernetes. 5+ years of experience with PostgreSQL and Kafka required for high-throughput financial APIs.</p>',
+  })}</script></head><body></body></html>`;
+  const ldJob = extractJobFromHtml(ldHtml);
+  assert.equal(ldJob.title, 'Staff Backend Engineer');
+  assert.equal(ldJob.company, 'Stripe');
+  assert.ok(ldJob.description.includes('Kubernetes') && ldJob.description.includes('Kafka'));
+
+  // LinkedIn guest fragment HTML extraction
+  const liHtml = `<div class="show-more-less-html__markup"><p>We are looking for a Senior Java Engineer with Spring Boot, Docker, AWS, Kubernetes, and Kafka to scale our core banking platform globally.</p></div>`;
+  const liJob = extractJobFromHtml(liHtml, { title: 'Senior Java Engineer', company: 'FinCo' });
+  assert.equal(liJob.title, 'Senior Java Engineer');
+  assert.ok(liJob.description.includes('Spring Boot'));
+
+  // Greenhouse public JSON API adapter + deduplicated caching
+  let fetchCalls = 0;
+  const mockFetch = async url => {
+    fetchCalls++;
+    assert.ok(url.includes('boards-api.greenhouse.io/v1/boards/stripe/jobs/12345'), url);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        title: 'Backend Engineer',
+        content: '&lt;p&gt;Own mission-critical Java and Go microservices running on Kubernetes with PostgreSQL, Redis, and Kafka across multiple AWS regions.&lt;/p&gt;',
+      }),
+    };
+  };
+  const gh1 = await fetchFullJD('https://boards.greenhouse.io/stripe/jobs/12345?gh_src=test', { company: 'Stripe' }, mockFetch);
+  assert.equal(gh1.source, 'greenhouse-api');
+  assert.ok(gh1.description.includes('PostgreSQL'));
+  const gh2 = await fetchFullJD('https://boards.greenhouse.io/stripe/jobs/12345', { company: 'Stripe' }, mockFetch);
+  assert.equal(gh2.description, gh1.description);
+  assert.equal(fetchCalls, 1, 'second lookup served from cache with 0 network calls');
+}
+
 function longJdForMeta() { return 'We are hiring a Senior Backend Engineer to design scalable Java microservices, Kubernetes clusters, and cloud APIs for our global payments platform.'; }
 
 console.log('ALL ASSERTIONS PASSED');

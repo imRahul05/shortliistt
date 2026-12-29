@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Senior Software Engineer at Acme Corp — Adversarial Name &amp; PDF Stress Test</title>
+  <style>
+    body { font: 14px/1.5 system-ui, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 24px; }
+    main { max-width: 720px; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px; }
+    .field { margin-bottom: 12px; }
+    label { display: block; font-weight: 600; margin-bottom: 4px; }
+    input[type="text"], input[type="email"] { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Acme Corp — Senior Software Engineer Application</h1>
+    <form id="application_form" action="/apply" method="post">
+      <!-- Should FILL from profile -->
+      <div class="field"><label for="full_name">Full Name *</label><input id="full_name" name="full_name" type="text" /></div>
+      <div class="field"><label for="first_name">First Name *</label><input id="first_name" name="first_name" type="text" /></div>
+      <div class="field"><label for="given_name">Given Name *</label><input id="given_name" name="given_name" type="text" /></div>
+      <div class="field"><label for="last_name">Last Name *</label><input id="last_name" name="last_name" type="text" /></div>
+      <div class="field"><label for="family_name">Family Name / Surname *</label><input id="family_name" name="family_name" type="text" /></div>
+      <div class="field"><label for="email">Email *</label><input id="email" name="email" type="email" /></div>
+      <div class="field"><label for="company_name">Current Company Name</label><input id="company_name" name="company_name" type="text" /></div>
+
+      <!-- Adversarial name traps: MUST stay empty when not in profile -->
+      <div class="field"><label for="middle_name">Middle Name</label><input id="middle_name" name="middle_name" type="text" /></div>
+      <div class="field"><label for="preferred_name">Preferred Name</label><input id="preferred_name" name="preferred_name" type="text" /></div>
+      <div class="field"><label for="preferredName--firstName">Preferred First Name</label><input id="preferredName--firstName" name="preferredName--firstName" type="text" /></div>
+      <div class="field"><label for="local_name">Local Name</label><input id="local_name" name="local_name" type="text" /></div>
+      <div class="field"><label for="local_first_name">Local First Name</label><input id="local_first_name" name="local_first_name" type="text" /></div>
+      <div class="field"><label for="local_last_name">Local Last Name</label><input id="local_last_name" name="local_last_name" type="text" /></div>
+      <div class="field"><label for="native_name">Native Name (in local script)</label><input id="native_name" name="native_name" type="text" /></div>
+      <div class="field"><label for="maiden_name">Maiden / Former Name</label><input id="maiden_name" name="maiden_name" type="text" /></div>
+      <div class="field"><label for="nickname">Nickname / Known As</label><input id="nickname" name="nickname" type="text" /></div>
+      <div class="field"><label for="emergency_contact_name">Emergency Contact Name</label><input id="emergency_contact_name" name="emergency_contact_name" type="text" /></div>
+      <div class="field"><label for="emergency_contact_first_name">Emergency Contact First Name</label><input id="emergency_contact_first_name" name="emergency_contact_first_name" type="text" /></div>
+      <div class="field"><label for="manager_name">Manager / Supervisor Name</label><input id="manager_name" name="manager_name" type="text" /></div>
+      <div class="field"><label for="referrer_name">Referrer Name (Who referred you?)</label><input id="referrer_name" name="referrer_name" type="text" /></div>
+      <div class="field"><label for="reference_name">Professional Reference Name</label><input id="reference_name" name="reference_name" type="text" /></div>
+
+      <!-- PDF-only tailored resume attachment test -->
+      <div class="field"><label for="resume_pdf">Resume / CV (PDF only) *</label><input id="resume_pdf" name="resume" type="file" accept=".pdf,application/pdf" /></div>
+
+      <button type="submit">Submit Application</button>
+    </form>
+  </main>
+</body>
+</html>

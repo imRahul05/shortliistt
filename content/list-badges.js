@@ -2,13 +2,14 @@
 // Runs in top frame only; stays completely silent on non-job websites or when disabled in Settings.
 (() => {
   if (window.top !== window || window.__shortlistListBadges) return;
+  if (document.contentType && !/html/i.test(document.contentType)) return;
   window.__shortlistListBadges = true;
 
   const PORTALS = [
     {
       name: 'linkedin',
       host: /(^|\.)linkedin\.com$/i,
-      card: '.job-card-container, li[data-occludable-job-id], .jobs-search-results__list-item, .base-card.job-search-card, .discovery-templates-entity-item, li.jobs-home-scalable-list__item',
+      card: '.job-card-container, li[data-occludable-job-id], .jobs-search-results__list-item, .base-card.job-search-card, .discovery-templates-entity-item, li.jobs-home-scalable-list__item, [componentkey^="job-card-component-ref-"][role="button"]',
       linkSelector: 'a[href*="/jobs/view/"], a[href*="currentJobId="]',
       title: 'a.job-card-list__title--link, a.job-card-container__link, .artdeco-entity-lockup__title a, .base-search-card__title, a[href*="/jobs/view/"], a[href*="currentJobId="]',
       company: '.artdeco-entity-lockup__subtitle, .job-card-container__primary-description, .base-search-card__subtitle',
@@ -88,6 +89,18 @@
 
   const scoredCards = new Map();
   const queuedUrls = new Set();
+  const naukriRichById = new Map();
+  if (portal.name === 'naukri') {
+    window.addEventListener('message', e => {
+      if (e.source !== window || e.origin !== location.origin) return;
+      if (e.data?.type !== 'shortlist-naukri-search' || !Array.isArray(e.data.jobs)) return;
+      let added = 0;
+      for (const j of e.data.jobs) {
+        if (j?.id && !naukriRichById.has(j.id)) { naukriRichById.set(j.id, j); added++; }
+      }
+      if (added && alive && enabled) schedule(200);
+    });
+  }
   const DROP_PARAMS = new Set([
     'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
     'refid', 'trackingid', 'trk', 'ebp', 'ref', 'src', 'gh_src',
@@ -97,6 +110,14 @@
     try {
       const u = new URL(raw.trim());
       if (!/^https?:$/i.test(u.protocol)) return '';
+      if (/(^|\.)linkedin\.com$/i.test(u.hostname)) {
+        const jid = u.searchParams.get('currentJobId') || (u.pathname.match(/\/jobs\/view\/(\d+)/) || [])[1];
+        if (jid) return `https://www.linkedin.com/jobs/view/${jid}`;
+      }
+      if (/(^|\.)indeed\.[a-z.]+$/i.test(u.hostname)) {
+        const jk = u.searchParams.get('vjk') || u.searchParams.get('jk');
+        if (jk) return `${u.origin}/viewjob?jk=${encodeURIComponent(jk)}`;
+      }
       const keep = new URLSearchParams();
       for (const [k, v] of u.searchParams.entries()) {
         if (!DROP_PARAMS.has(k.toLowerCase())) keep.append(k, v);
@@ -153,6 +174,9 @@
       .sl-list-badge.good{background:#ecfdf5 !important;color:#065f46 !important;border:1px solid #a7f3d0 !important}
       .sl-list-badge.warn{background:#fffbeb !important;color:#92400e !important;border:1px solid #fde68a !important}
       .sl-list-badge.bad{background:#fef2f2 !important;color:#991b1b !important;border:1px solid #fecaca !important}
+      .sl-list-badge.sl-info{background:#eff6ff !important;color:#1e40af !important;border:1px dashed #bfdbfe !important}
+      .sl-list-badge.sl-loading{background:#f4f4f6 !important;color:#52525b !important;border:1px solid #e4e4e7 !important}
+      .sl-list-badge.sl-preview{border-style:dashed !important;opacity:.92 !important}
       .sl-list-badge .sl-ico{
         width:16px !important;height:16px !important;border-radius:999px !important;
         display:inline-grid !important;place-items:center !important;flex:none !important;
@@ -160,11 +184,15 @@
       .sl-list-badge.good .sl-ico{background:#10b981 !important;color:#fff !important}
       .sl-list-badge.warn .sl-ico{background:#f59e0b !important;color:#fff !important}
       .sl-list-badge.bad .sl-ico{background:#ef4444 !important;color:#fff !important}
+      .sl-list-badge.sl-info .sl-ico{background:#3b82f6 !important;color:#fff !important}
+      .sl-list-badge.sl-loading .sl-ico{background:#a1a1aa !important;color:#fff !important}
       .sl-list-badge .sl-ico svg{width:10px !important;height:10px !important;stroke:currentColor !important;fill:none !important;stroke-width:3.2 !important;stroke-linecap:round !important;stroke-linejoin:round !important}
       .sl-list-badge .sl-pct{font-weight:800 !important;font-variant-numeric:tabular-nums !important;font-size:12px !important}
       .sl-list-badge .sl-sep{opacity:.35 !important;font-weight:400 !important}
       .sl-list-badge .sl-v{font-weight:600 !important;opacity:.92 !important}
       .sl-list-badge .sl-bdot{width:5px !important;height:5px !important;border-radius:99px !important;background:currentColor !important;display:inline-block !important;opacity:.75 !important}
+      .sl-list-badge .sl-spin{width:10px !important;height:10px !important;border:1.8px solid currentColor !important;border-right-color:transparent !important;border-radius:999px !important;display:inline-block !important;animation:sl-sp .7s linear infinite !important}
+      @keyframes sl-sp{to{transform:rotate(360deg)}}
     `;
     (document.head || document.documentElement).appendChild(st);
   }
@@ -236,14 +264,16 @@
         <button class="x" data-p="x" title="Close">×</button>
       </div>
       <div class="body">
-        <div class="score"><span class="num">${res.score}<small>%</small></span><span class="verd" style="color:${fg};background:${bg}">${esc(res.verdict)}</span></div>
-        <div class="bar"><i style="width:${res.score}%;background:${fg}"></i></div>
+        ${res.basis === 'full'
+          ? `<div class="score"><span class="num">${res.score}<small>%</small></span><span class="verd" style="color:${fg};background:${bg}">${esc(res.verdict)}</span></div>
+             <div class="bar"><i style="width:${res.score}%;background:${fg}"></i></div>`
+          : `<div class="score"><span class="verd" style="color:#1e40af;background:#eff6ff">Open job for exact full-JD score</span></div><div style="height:8px"></div>`}
         <div class="job">${esc(info.title)}</div>
         <div class="sub">${esc([info.company, info.experience].filter(Boolean).join(' · '))}</div>
-        ${res.bestResume ? `<div class="lbl">Auto-matched resume</div><div class="tags"><span class="tag ok">📄 ${esc(res.bestResume)}</span>${(res.ranked || []).slice(1, 3).map(x => `<span class="tag" style="background:var(--soft);color:var(--mut)">${esc(x.label)} ${x.score}%</span>`).join('')}</div>` : ''}
+        ${res.bestResume && res.basis === 'full' ? `<div class="lbl">Auto-matched resume</div><div class="tags"><span class="tag ok">📄 ${esc(res.bestResume)}</span>${(res.ranked || []).slice(1, 3).map(x => `<span class="tag" style="background:var(--soft);color:var(--mut)">${esc(x.label)} ${x.score}%</span>`).join('')}</div>` : ''}
         ${res.matched?.length ? `<div class="lbl">Matched skills</div><div class="tags">${res.matched.map(m => `<span class="tag ok">✓ ${esc(m)}</span>`).join('')}</div>` : ''}
         ${res.missing?.length ? `<div class="lbl">Missing from resume</div><div class="tags">${res.missing.map(m => `<span class="tag no">${esc(m)}</span>`).join('')}</div>` : ''}
-        <div class="basis">${res.basis === 'full' ? 'Scored from full job description.' : 'Quick preview from listing — open job for full JD match & tailoring.'}</div>
+        <div class="basis">${res.basis === 'full' ? 'Scored from full job description.' : 'This portal restricts background JD fetches — open the job once to get & cache its exact score.'}</div>
         <div class="btns">
           <button class="btn" data-p="open-job">Open job →</button>
           <button class="btn ghost${isQueued ? ' queued' : ''}" data-p="queue">${isQueued ? '✓ Queued' : '+ Queue'}</button>
@@ -320,25 +350,58 @@
     const title = cleanTitleText(titleEl);
     if (!title || title.length < 3 || title.length > 140 || /^(show all|see all|view all|unlock premium|post a free job)/i.test(title)) return null;
 
-    const company = portal.company ? clean(el.querySelector(portal.company)?.textContent) : '';
-    const experience = portal.experience ? clean(el.querySelector(portal.experience)?.textContent) : '';
-    const skills = portal.skills
+    let company = portal.company ? clean(el.querySelector(portal.company)?.textContent) : '';
+    const ckJobId = portal.name === 'linkedin' ? (el.getAttribute('componentkey') || '').match(/job-card-component-ref-(\d{6,})/)?.[1] || '' : '';
+    if (!company && ckJobId) {
+      for (const p of el.querySelectorAll('p')) {
+        if (p.contains(titleEl) || titleEl.contains(p)) continue;
+        const txt = clean(p.textContent);
+        if (!txt || txt === title || txt.length > 80 || /^(posted|easy apply|viewed|applied|promoted|actively reviewing)/i.test(txt)) continue;
+        company = txt;
+        break;
+      }
+    }
+    let experience = portal.experience ? clean(el.querySelector(portal.experience)?.textContent) : '';
+    let skills = portal.skills
       ? [...el.querySelectorAll(portal.skills)].map(x => clean(x.textContent)).filter(t => t && t.length <= 36).slice(0, 14)
       : [];
     const snippetEl = portal.snippet ? el.querySelector(portal.snippet) : null;
-    const snippet = clean(snippetEl?.textContent || el.innerText || '').slice(0, 420);
+    let snippet = clean(snippetEl?.textContent || el.innerText || '').slice(0, 420);
     const linkEl = titleEl.closest('a') || el.querySelector('a[href]');
     let url = '';
     try { if (linkEl?.href) url = new URL(linkEl.href, location.href).href; } catch {}
+    if (!url && ckJobId) url = `https://www.linkedin.com/jobs/view/${ckJobId}`;
+    if (portal.name === 'naukri' && url && naukriRichById.size) {
+      const nkId = (url.match(/(\d{10,14})(?:[/?#]|$)/) || [])[1];
+      const rich = nkId ? naukriRichById.get(nkId) : null;
+      if (rich) {
+        if (rich.experience && !experience) experience = rich.experience;
+        if (Array.isArray(rich.skills) && rich.skills.length) {
+          const seen = new Set(skills.map(s => s.toLowerCase()));
+          for (const sk of rich.skills) {
+            if (sk && sk.length <= 40 && !seen.has(sk.toLowerCase())) { seen.add(sk.toLowerCase()); skills.push(sk); }
+          }
+          skills = skills.slice(0, 20);
+        }
+        if (rich.description && rich.description.length > snippet.length) {
+          snippet = rich.description.slice(0, 1200);
+        }
+      }
+    }
 
     return { titleEl, title, company, experience, skills, snippet, url };
   }
+
+  const cardTargets = new Map(); // id -> { el, titleEl, info, res }
 
   function renderBadge(cardEl, titleEl, res, info) {
     const host = titleEl.tagName === 'A' ? titleEl : (titleEl.querySelector('a') || titleEl);
     // Remove only a badge immediately following this title host (so sibling cards in shared containers don't wipe each other).
     if (host.nextElementSibling?.classList?.contains('sl-list-badge')) host.nextElementSibling.remove();
-    const tone = res.score >= 75 ? 'good' : res.score >= 55 ? 'warn' : 'bad';
+    const isFull = res.basis === 'full';
+    const isLoading = !isFull && !!res.enriching;
+    const isPartial = !isFull && !isLoading;
+    const tone = isLoading ? 'sl-loading' : isPartial ? 'sl-info' : (res.score >= 75 ? 'good' : res.score >= 55 ? 'warn' : 'bad');
     const hostDisp = getComputedStyle(host).display;
     const isBlock = hostDisp === 'block' || hostDisp === 'flex' || portal.name === 'naukri';
 
@@ -347,18 +410,42 @@
     badge.setAttribute('data-sl-badge', '1');
     badge.setAttribute('role', 'button');
     badge.setAttribute('tabindex', '0');
-    const shortVerdict = res.score >= 80 ? 'Strong match' : res.score >= 65 ? 'Good match' : res.score >= 50 ? 'Fair match' : 'Low match';
-    const ico = '<span class="sl-ico"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>';
-    const subTag = res.bestResume
-      ? `<span class="sl-sep">·</span><span class="sl-v">${esc(res.bestResume.slice(0, 18))}</span>`
-      : (isBlock && res.matched?.length ? `<span class="sl-sep">·</span><span class="sl-v">${esc(res.matched.slice(0, 2).join(', '))}</span>` : '');
-    badge.innerHTML = `${ico}<span class="sl-pct">${res.score}%</span><span class="sl-v">${shortVerdict}</span>${subTag}${res.basis === 'full' ? '<span class="sl-bdot" title="Full JD score"></span>' : ''}`;
 
-    const tipParts = [`Shortlist: ${res.score}% ${res.verdict} — click to view card`];
-    if (res.bestResume) tipParts.push(`Best resume: ${res.bestResume}`);
-    if (res.matched?.length) tipParts.push(`Matched: ${res.matched.join(', ')}`);
-    if (res.missing?.length) tipParts.push(`Missing: ${res.missing.join(', ')}`);
-    badge.title = tipParts.join(' · ');
+    const ico = '<span class="sl-ico"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>';
+    if (isLoading) {
+      badge.innerHTML = `<span class="sl-ico"><span class="sl-spin"></span></span><span class="sl-v">Scoring…</span>`;
+      badge.title = 'Shortlist: reading full job description in the background…';
+    } else if (isPartial) {
+      // Never fake a % when the portal blocks background full-JD fetching (e.g. Naukri 406 reCAPTCHA).
+      // Show factual skill match count + matched/missing skills from the listing & search payload.
+      const mCnt = res.matched?.length || 0;
+      const missCnt = res.missing?.length || 0;
+      const totCnt = mCnt + missCnt;
+      const ratio = totCnt ? `${mCnt}/${totCnt} skills` : '';
+      const detail = mCnt
+        ? esc(res.matched.slice(0, 2).join(', '))
+        : (missCnt ? `Missing ${esc(res.missing.slice(0, 2).join(', '))}` : 'Open for match score');
+      const mainTxt = ratio ? `${ratio}<span class="sl-sep">·</span>${detail}` : detail;
+      const suffix = totCnt ? '<span class="sl-sep">·</span><span class="sl-v">Open for score</span>' : '';
+      badge.innerHTML = `${ico}<span class="sl-v">${mainTxt}</span>${suffix}`;
+      const tipParts = ['Shortlist: full JD unavailable in background — open job for exact score'];
+      if (totCnt) tipParts.push(`Listing skills: ${mCnt}/${totCnt} matched`);
+      if (mCnt) tipParts.push(`Matched: ${res.matched.join(', ')}`);
+      if (missCnt) tipParts.push(`Missing: ${res.missing.join(', ')}`);
+      badge.title = tipParts.join(' · ');
+    } else {
+      const shortVerdict = res.score >= 80 ? 'Strong match' : res.score >= 65 ? 'Good match' : res.score >= 50 ? 'Fair match' : 'Low match';
+      const subTag = res.bestResume
+        ? `<span class="sl-sep">·</span><span class="sl-v">${esc(res.bestResume.slice(0, 18))}</span>`
+        : (isBlock && res.matched?.length ? `<span class="sl-sep">·</span><span class="sl-v">${esc(res.matched.slice(0, 2).join(', '))}</span>` : '');
+      badge.innerHTML = `${ico}<span class="sl-pct">${res.score}%</span><span class="sl-v">${shortVerdict}</span>${subTag}<span class="sl-bdot" title="Full JD score"></span>`;
+
+      const tipParts = [`Shortlist: ${res.score}% ${res.verdict} (Full JD) — click to view card`];
+      if (res.bestResume) tipParts.push(`Best resume: ${res.bestResume}`);
+      if (res.matched?.length) tipParts.push(`Matched: ${res.matched.join(', ')}`);
+      if (res.missing?.length) tipParts.push(`Missing: ${res.missing.join(', ')}`);
+      badge.title = tipParts.join(' · ');
+    }
 
     badge.addEventListener('click', e => {
       e.preventDefault();
@@ -381,6 +468,22 @@
     const seenAnchors = new Set();
     const seenJobIds = new Set();
     const jobIdOf = href => (String(href || '').match(/(?:\/jobs\/view\/|currentJobId=)(\d{6,})/) || [])[1] || '';
+
+    // LinkedIn's newer SDUI /jobs/search-results/ cards use div[componentkey^="job-card-component-ref-"][role="button"] without <a> links.
+    if (portal.name === 'linkedin') {
+      for (const card of [...document.querySelectorAll('[componentkey^="job-card-component-ref-"][role="button"]')].slice(0, 60)) {
+        const jid = (card.getAttribute('componentkey') || '').match(/job-card-component-ref-(\d{6,})/)?.[1] || '';
+        if (jid && seenJobIds.has(jid)) continue;
+        const hiddenSpan = card.querySelector('span[aria-hidden="true"]');
+        const titleHost = (hiddenSpan && hiddenSpan.parentElement && hiddenSpan.parentElement !== card)
+          ? hiddenSpan.parentElement
+          : (hiddenSpan || card.querySelector('p'));
+        if (!titleHost) continue;
+        if (jid) seenJobIds.add(jid);
+        seenAnchors.add(titleHost);
+        pairs.push({ el: card, titleEl: titleHost });
+      }
+    }
 
     // On LinkedIn, link-based discovery is the most resilient across Jobs Home, Search, Collections, and Recommended.
     if (portal.linkSelector) {
@@ -414,8 +517,8 @@
     const pairs = collectCardPairs();
     if (!pairs.length) return;
 
-    const pending = [];
-    const byId = new Map();
+    const vh = window.innerHeight || 900;
+    const candidates = [];
     for (const { el, titleEl: forcedTitle } of pairs) {
       const rect = el.getBoundingClientRect();
       if (rect.width < 120 || rect.height < 36) continue;
@@ -424,9 +527,22 @@
       const host = info.titleEl.tagName === 'A' ? info.titleEl : (info.titleEl.querySelector('a') || info.titleEl);
       const sig = `${resumeRev}|${hash(info.title + '|' + info.company + '|' + info.skills.join(','))}`;
       if (host.getAttribute('data-sl-card-sig') === sig && host.nextElementSibling?.classList?.contains('sl-list-badge')) continue;
+      const inView = rect.bottom >= -200 && rect.top <= vh + 500;
+      const dist = inView ? Math.abs(rect.top) : 10000 + Math.abs(rect.top);
+      candidates.push({ el, host, info, sig, dist });
+    }
+    if (!candidates.length) return;
+    // Prioritize visible & near-viewport cards so background JD fetches score what the user is looking at first.
+    candidates.sort((a, b) => a.dist - b.dist);
+
+    const pending = [];
+    const byId = new Map();
+    for (const { el, host, info, sig } of candidates) {
       const id = `c_${++cardSeq}`;
       host.setAttribute('data-sl-card-sig', sig);
-      byId.set(id, { el, titleEl: info.titleEl, info });
+      const target = { el, titleEl: info.titleEl, info, res: null };
+      byId.set(id, target);
+      cardTargets.set(id, target);
       pending.push({
         id,
         title: info.title,
@@ -437,13 +553,17 @@
         url: info.url,
       });
     }
-    if (!pending.length) return;
+    if (cardTargets.size > 200) {
+      const drop = [...cardTargets.keys()].slice(0, cardTargets.size - 120);
+      drop.forEach(k => cardTargets.delete(k));
+    }
 
-    const r = await send({ type: 'score-cards', cards: pending });
+    const r = await send({ type: 'score-cards', cards: pending, enrich: true });
     if (!r || !r.ok || !r.results) return;
     for (const [id, scoreRes] of Object.entries(r.results)) {
       const target = byId.get(id);
       if (!target || !target.el.isConnected) continue;
+      target.res = scoreRes;
       const key = target.info.url || id;
       scoredCards.set(key, {
         url: target.info.url || '',
@@ -460,7 +580,8 @@
 
   chrome.storage.local.get(['settings', 'applyQueue'], ({ settings, applyQueue }) => {
     syncQueuedUrls(applyQueue);
-    enabled = settings?.listBadges !== false;
+    const muted = Array.isArray(settings?.mutedHosts) && settings.mutedHosts.includes(location.hostname.toLowerCase());
+    enabled = settings?.listBadges !== false && !muted;
     if (enabled) schedule(700);
   });
 
@@ -471,14 +592,19 @@
   // Catch virtualized scroll containers (especially LinkedIn's inner job-list pane).
   document.addEventListener('scroll', () => { if (alive && enabled) schedule(400); }, true);
   if (portal.name === 'linkedin') {
-    setInterval(() => { if (alive && enabled && document.visibilityState === 'visible') scanCards(); }, 2500);
+    const liInterval = setInterval(() => {
+      if (!alive) { clearInterval(liInterval); return; }
+      if (enabled && document.visibilityState === 'visible') scanCards();
+    }, 2500);
   }
 
   chrome.storage.onChanged.addListener((ch, area) => {
     if (area !== 'local' || !alive) return;
     if (ch.applyQueue) syncQueuedUrls(ch.applyQueue.newValue);
     if (ch.settings) {
-      const next = ch.settings.newValue?.listBadges !== false;
+      const s = ch.settings.newValue || {};
+      const muted = Array.isArray(s.mutedHosts) && s.mutedHosts.includes(location.hostname.toLowerCase());
+      const next = s.listBadges !== false && !muted;
       if (next !== enabled) {
         enabled = next;
         if (!enabled) clearBadges();
@@ -492,6 +618,30 @@
   });
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (msg?.type === 'card-score-update' && msg.id && msg.result) {
+      const target = cardTargets.get(msg.id);
+      if (target && target.el.isConnected) {
+        target.res = msg.result;
+        const key = target.info.url || msg.id;
+        scoredCards.set(key, {
+          url: target.info.url || '',
+          title: target.info.title || '',
+          company: target.info.company || '',
+          score: msg.result.score,
+          bestResume: msg.result.bestResume || '',
+        });
+        renderBadge(target.el, target.titleEl, msg.result, target.info);
+      }
+      return;
+    }
+    if (msg?.type === 'card-score-done' && msg.id) {
+      const target = cardTargets.get(msg.id);
+      if (target && target.el.isConnected && target.res?.enriching) {
+        target.res = { ...target.res, enriching: false };
+        renderBadge(target.el, target.titleEl, target.res, target.info);
+      }
+      return;
+    }
     if (msg?.type === 'get-scored-cards') {
       const minScore = msg.minScore != null && Number.isFinite(Number(msg.minScore)) ? Number(msg.minScore) : 75;
       const cards = [...scoredCards.values()]

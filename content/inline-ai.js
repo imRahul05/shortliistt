@@ -259,9 +259,10 @@
     const ta = activeTa;
     const question = getQuestionText(ta) || 'Why are you a great fit for this role?';
     const currentText = (ta.value || '').trim();
+    const maxLength = ta.maxLength > 0 && ta.maxLength < 10000 ? ta.maxLength : 0;
     uiMode = 'loading';
     renderUI();
-    const res = await send({ type: 'inline-draft-answer', question, currentText, mode });
+    const res = await send({ type: 'inline-draft-answer', question, currentText, mode, maxLength });
     if (activeTa !== ta) return;
     if (res?.ok && res.answer) {
       setTextareaValue(ta, res.answer);
