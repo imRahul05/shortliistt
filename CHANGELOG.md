@@ -6,6 +6,18 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+
+### Added
+- **Background full-JD list scoring, scoped autofill, upgraded dropdowns/radios, and undo** ([#30](https://github.com/imRahul05/shortliistt/pull/30)) — by @imRahul05 (`Extension`, `Widget`, `AI`, `Autofill`)
+  - Added `findFormScope()` and `isExcludedControl()` in both `scanForm` and `autofillPage`: isolates active modals/dialogs (`[aria-modal="true"]`, `[role="dialog"]`, `.jobs-easy-apply-modal`) from background inputs, and skips `<header>`, `<nav>`, `<footer>`, `input[type="search"]`, `[role="searchbox"]`, filter bars, and newsletter boxes.
+  - Tightened `kind === 'application'` classification so search/filter bars never false-trigger autofill.
+  - Tightened `shortlist-auto-flow` to require a real URL/step change within 15s.
+  - Added self-contained `undoAutofill()` + 1-click **Undo** link in the widget after filling.
+  - New `lib/bg-fetch.js` silently fetches full job descriptions in the MV3 service worker (no visible tabs opened) using:
+  - **Tier 1 public JSON APIs**: Greenhouse, Lever, Ashby (board-level cache), Workday CXS.
+  - **Tier 2 job-board & HTML adapters**: LinkedIn (`jobs-guest/jobs/api/jobPosting/{id}`), Naukri (`jobapi/v4/job/{id}` + JSON-LD), Indeed, and generic JSON-LD `JobPosting`.
+  - Per-host concurrency limiting (`2` for LinkedIn/Indeed/Naukri, `4` for ATS JSON APIs), jittered pacing, automatic `429`/`999` backoff, and a 48-hour persistent `jdCache` (also populated when opening a job).
+
 ### Changed
 - **Job reading on any site:** New `content/job-meta.js` cleans title, company and location from site selectors, structured data, headings and the page title (LinkedIn, Indeed, Greenhouse, Lever, Workday, Naukri, Glassdoor and unknown career pages). Removes "Job Application for…", "| Careers", "(m/w/d)", "· 2 weeks ago · applicants" and similar noise, and never takes a job board's name as the company.
 - **Gemini Nano refinement, grounded:** When a field is weak, on-device AI (or a local model) suggests title, company and location, and a value is kept only if its words appear on the page. The side panel and the on-page card now share the same refined result. Works the same with AI turned off.
